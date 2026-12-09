@@ -1,0 +1,13 @@
+services:
+  nebula:
+    build: .
+    container_name: nebula
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    env_file:
+      - .env.local
+    volumes:
+      - ./data:/app/data
+    # For LAN use this is enough. Put the app behind a TLS reverse proxy
+    # (Caddy/Traefik/nginx) when exposing it beyond your home network.

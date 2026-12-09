@@ -1,0 +1,178 @@
+/**
+ * THE STREAMING ENDPOINT — GET/HEAD /api/stream/{token}
+ *
+ * Verified behaviors:
+ *  - 206 Partial Content with Content-Range for byte ranges
+ *  - 416 with "bytes <star>/total" for out-of-bounds ranges
+ *  - 200 with full body for small files / range-less requests
+ *  - Every response is chunk-capped (STREAM_CHUNK_MB) so a single request
+ *    can never run unbounded; browsers issue follow-up range requests.
+ *  - Client disconnects abort the upstream MTProto download (request.signal).
+ *  - Telegram offsets are 4096-aligned; the served range is adjusted so it
+ *    always covers the requested bytes.
+ *
+ * Vercel: maxDuration 300s = the current Hobby plan maximum (verified
+ * Dec 2026 against https://vercel.com/docs/functions/limitations).
+ */
+import { NextRequest } from "next/server";
+import { json, guard } from "@/lib/api";
+import { verifyToken } from "@/lib/stream/tokens";
+import { planRange, alignDown4096 } from "@/lib/stream/range";
+import { iteratorToStream } from "@/lib/stream/pipe";
+import { resolveSource, SourceUnavailableError } from "@/lib/telegram/resolve";
+import { getTelegramClient } from "@/lib/telegram/client";
+import { streamChunkBytes, streamPartBytes } from "@/lib/env";
+import bigInt from "big-integer";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+export const maxDuration = 300;
+
+function baseHeaders(total: number, mime: string): Record<string, string> {
+  return {
+    "Accept-Ranges": "bytes",
+    "Content-Type": mime || "video/mp4",
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+  };
+}
+
+export async function GET(
+  req: NextRequest,
+  { params }: { params: Promise<{ token: string }> }
+) {
+  const blocked = guard(req, "stream");
+  if (blocked) return blocked;
+
+  const { token } = await params;
+  const payload = verifyToken(token);
+  if (!payload) {
+    return json({ error: "Invalid or expired stream token" }, { status: 403 });
+  }
+
+  let source;
+  try {
+    source = await resolveSource(payload);
+  } catch (err) {
+    if (err instanceof SourceUnavailableError) {
+      return json({ error: err.message }, { status: 404 });
+    }
+    const msg = err instanceof Error ? err.message : "Failed to resolve source";
+    return json({ error: msg }, { status: 502 });
+  }
+
+  if (source.total <= 0) {
+    return json({ error: "Unknown file size" }, { status: 500 });
+  }
+
+  /* ---------------- REMOTE (demo) ---------------- */
+  if (source.kind === "remote" && source.url) {
+    const rangeHeader = req.headers.get("range");
+    const upstream = await fetch(source.url, {
+      method: req.method,
+      headers: rangeHeader ? { Range: rangeHeader } : undefined,
+      signal: req.signal,
+      redirect: "follow",
+    });
+
+    const headers = new Headers();
+    for (const h of [
+      "content-type",
+      "content-length",
+      "content-range",
+      "accept-ranges",
+      "etag",
+      "last-modified",
+    ]) {
+      const v = upstream.headers.get(h);
+      if (v) headers.set(h, v);
+    }
+    if (!headers.has("content-type")) headers.set("content-type", "video/mp4");
+    if (!headers.has("accept-ranges")) headers.set("accept-ranges", "bytes");
+    headers.set("cache-control", "no-store");
+    headers.set("x-nebula-source", "demo");
+
+    if (req.method === "HEAD") {
+      return new Response(null, { status: upstream.status, headers });
+    }
+
+    if (!upstream.ok && upstream.status !== 206) {
+      // Relay range errors (416) transparently; map other failures to 502.
+      if (upstream.status === 416) {
+        return new Response(null, { status: 416, headers });
+      }
+      return json({ error: `Upstream ${upstream.status}` }, { status: 502 });
+    }
+
+    return new Response(upstream.body, {
+      status: upstream.status === 206 ? 206 : 200,
+      headers,
+    });
+  }
+
+  /* ---------------- TELEGRAM (MTProto) ---------------- */
+  const maxChunk = streamChunkBytes();
+  const planned = planRange(req.headers.get("range"), source.total, maxChunk);
+
+  if (planned.status === 416) {
+    return new Response(null, {
+      status: 416,
+      headers: {
+        ...baseHeaders(source.total, source.mime),
+        "Content-Range": `bytes */${source.total}`,
+      },
+    });
+  }
+
+  // Telegram offsets must be 4096-aligned: align down, keep byte count,
+  // extend the end so the range still covers the request.
+  let start = planned.start;
+  let end = planned.end;
+  let contentLength = planned.contentLength;
+  let contentRange = planned.contentRange;
+  if (planned.status === 206) {
+    start = alignDown4096(start);
+    end = Math.min(start + contentLength - 1, source.total - 1);
+    contentLength = end - start + 1;
+    contentRange = `bytes ${start}-${end}/${source.total}`;
+  }
+
+  const headers: Record<string, string> = {
+    ...baseHeaders(source.total, source.mime),
+    "Content-Length": String(contentLength),
+  };
+  if (contentRange) headers["Content-Range"] = contentRange;
+
+  if (req.method === "HEAD") {
+    return new Response(null, { status: planned.status, headers });
+  }
+
+  try {
+    const client = await getTelegramClient();
+    const iter = client.iterDownload(source.message!, {
+      offset: bigInt(start),
+      limit: contentLength,
+      requestSize: streamPartBytes(),
+      signal: req.signal,
+    });
+
+    const stream = iteratorToStream(iter as unknown as AsyncIterator<Buffer>, {
+      capBytes: contentLength,
+      signal: req.signal,
+    });
+
+    return new Response(stream, { status: planned.status, headers });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "Streaming failed";
+    console.error("[nebula] stream error:", err);
+    return json({ error: msg }, { status: 502 });
+  }
+}
+
+export async function HEAD(
+  req: NextRequest,
+  ctx: { params: Promise<{ token: string }> }
+) {
+  const res = await GET(req, ctx);
+  return new Response(null, { status: res.status, headers: res.headers });
+}

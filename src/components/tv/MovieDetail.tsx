@@ -1,0 +1,207 @@
+"use client";
+
+/**
+ * Movie details: backdrop, metadata, play (resume-aware) and source picker.
+ */
+import { useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
+import { Focusable } from "@/components/tv/SpatialNav";
+import { PosterRow } from "@/components/tv/Row";
+import { getResume } from "@/lib/resume";
+import { formatRuntime, humanBytes, formatClock } from "@/lib/format";
+import type { MovieDetail, MediaSource } from "@/lib/types";
+
+export function MovieDetail({ movie }: { movie: MovieDetail }) {
+  const router = useRouter();
+  const [sources, setSources] = useState<MediaSource[] | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const [sourcesOpen, setSourcesOpen] = useState(false);
+  const [selected, setSelected] = useState<MediaSource | null>(null);
+  const [resumePos, setResumePos] = useState<number | null>(null);
+  const resumeRead = useRef(false);
+
+  // Read resume position once on mount (after hydration, async to avoid
+  // hydration mismatches and sync-setState cascades)
+  useEffect(() => {
+    const t = setTimeout(() => {
+      if (resumeRead.current) return;
+      resumeRead.current = true;
+      const r = getResume(movie.id);
+      if (r && r.position > 30) setResumePos(r.position);
+    }, 0);
+    return () => clearTimeout(t);
+  }, [movie.id]);
+
+  // Lazy-load sources on first open
+  async function openSources() {
+    if (!sources) {
+      try {
+        const res = await fetch(
+          `/api/sources?movieId=${movie.id}&title=${encodeURIComponent(movie.title)}${
+            movie.year ? `&year=${movie.year}` : ""
+          }`
+        );
+        const data = (await res.json()) as { sources?: MediaSource[]; note?: string };
+        setSources(data.sources ?? []);
+        setNote(data.note ?? null);
+      } catch {
+        setNote("Could not load sources");
+        setSources([]);
+      }
+    }
+    setSourcesOpen(true);
+  }
+
+  function play(s: MediaSource | null) {
+    if (!s) return;
+    router.push(`/watch/${movie.id}?src=${encodeURIComponent(s.token)}&title=${encodeURIComponent(movie.title)}`);
+  }
+
+  const activeSource = selected ?? sources?.[0] ?? null;
+  const resumeLabel =
+    resumePos != null ? `Resume · ${formatClock(resumePos)}` : "Play";
+
+  return (
+    <div className="pb-16">
+      {/* Backdrop header */}
+      <div className="relative -mt-16 min-h-[52vh] w-full overflow-hidden">
+        {movie.backdrop ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            src={movie.backdrop}
+            alt=""
+            className="absolute inset-0 h-full w-full object-cover"
+            style={{ objectPosition: "center 20%" }}
+          />
+        ) : (
+          <div className="absolute inset-0 bg-gradient-to-br from-[#181827] to-[#2a2a3d]" />
+        )}
+        <div className="hero-gradient absolute inset-0" />
+      </div>
+
+      <div className="relative z-10 mx-auto -mt-40 max-w-[1800px] px-[4vw]">
+        <div className="flex flex-col gap-8 md:flex-row">
+          {/* Poster */}
+          {movie.poster && (
+            <div className="hidden w-48 shrink-0 overflow-hidden rounded-lg shadow-2xl md:block lg:w-60">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={movie.poster} alt={movie.title} className="h-full w-full object-cover" />
+            </div>
+          )}
+
+          <div className="min-w-0 max-w-3xl">
+            {movie.tagline && (
+              <p className="mb-1 text-sm font-semibold italic text-white/60">
+                “{movie.tagline}”
+              </p>
+            )}
+            <h1 className="mb-3 text-3xl font-black leading-tight md:text-5xl">{movie.title}</h1>
+
+            <div className="mb-5 flex flex-wrap items-center gap-3 text-sm font-semibold text-white/80">
+              {movie.rating != null && (
+                <span className="text-[#f5d76e]">★ {movie.rating.toFixed(1)}</span>
+              )}
+              {movie.year && <span>{movie.year}</span>}
+              {movie.runtime ? <span>{formatRuntime(movie.runtime)}</span> : null}
+              {movie.genres.slice(0, 3).map((g) => (
+                <span key={g.id} className="badge badge-outline">
+                  {g.name}
+                </span>
+              ))}
+            </div>
+
+            <p className="mb-7 max-w-2xl text-sm leading-relaxed text-white/85 md:text-base">
+              {movie.overview}
+            </p>
+
+            <div className="mb-4 flex flex-wrap items-center gap-3">
+              <Focusable
+                id="detail-play"
+                autoFocus
+                onClick={() => {
+                  if (activeSource) play(activeSource);
+                  else void openSources();
+                }}
+                disabled={false}
+                className="flex items-center gap-2 rounded-md bg-[var(--nb-accent)] px-8 py-3 text-sm font-black text-white hover:brightness-110"
+              >
+                ▶ {activeSource ? resumeLabel : "Find Sources"}
+              </Focusable>
+              <Focusable
+                id="detail-sources"
+                onClick={() => void openSources()}
+                className="rounded-md bg-white/15 px-6 py-3 text-sm font-bold text-white hover:bg-white/25"
+              >
+                Sources & Quality
+              </Focusable>
+              {activeSource && (
+                <span className="ml-2 text-xs text-white/50">
+                  {activeSource.quality}
+                  {activeSource.sizeBytes ? ` · ${humanBytes(activeSource.sizeBytes)}` : ""}
+                  {activeSource.channel ? ` · @${activeSource.channel}` : ""}
+                </span>
+              )}
+            </div>
+
+            {note && !sourcesOpen && (
+              <p className="max-w-xl rounded-md bg-white/5 p-3 text-xs leading-relaxed text-white/55">
+                {note}
+              </p>
+            )}
+          </div>
+        </div>
+      </div>
+
+      <PosterRow title="More Like This" items={movie.similar} idPrefix="similar" />
+
+      {/* Source picker overlay */}
+      {sourcesOpen && (
+        <div className="overlay-backdrop flex items-center justify-center">
+          <div className="fade-in w-full max-w-2xl rounded-xl border border-white/10 bg-[var(--nb-surface)] p-6">
+            <h2 className="mb-1 text-xl font-black">Choose a source</h2>
+            <p className="mb-5 text-xs text-white/50">
+              Press OK to select · Back to close
+            </p>
+            <div className="no-scrollbar max-h-[50vh] space-y-2 overflow-y-auto pr-1">
+              {(sources ?? []).map((s, i) => (
+                <Focusable
+                  key={i}
+                  id={`detail-src-${i}`}
+                  autoFocus={i === 0}
+                  onClick={() => {
+                    setSelected(s);
+                    setSourcesOpen(false);
+                    play(s);
+                  }}
+                  className="flex w-full items-center justify-between gap-4 rounded-lg border border-white/10 bg-[var(--nb-surface-2)]/60 p-4 text-left hover:bg-[var(--nb-surface-2)]"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className={`badge ${s.quality.startsWith("4K") ? "badge-4k" : "badge-quality"}`}>
+                        {s.quality}
+                      </span>
+                      {s.codec && <span className="badge badge-outline">{s.codec}</span>}
+                      {s.kind === "demo" && <span className="badge badge-outline">demo</span>}
+                    </div>
+                    <p className="mt-1.5 truncate text-sm font-semibold text-white/90">{s.fileName}</p>
+                    <p className="text-xs text-white/50">
+                      {humanBytes(s.sizeBytes)}
+                      {s.channel ? ` · @${s.channel}` : ""}
+                      {s.note ? ` · ${s.note}` : ""}
+                    </p>
+                  </div>
+                </Focusable>
+              ))}
+              {sources && sources.length === 0 && (
+                <p className="rounded-lg bg-white/5 p-4 text-sm text-white/60">
+                  {note ?? "No sources found."}
+                </p>
+              )}
+              {sources === null && <div className="spinner mx-auto my-6" />}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

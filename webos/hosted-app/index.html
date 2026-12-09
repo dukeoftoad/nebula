@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<!--
+  Nebula hosted web-app shell for LG webOS.
+  Replace __NEBULA_URL__ with your deployment URL (scripts/package-webos.sh does it),
+  package with ares-cli and install on your TV (Developer Mode required).
+  See docs/WEBOS.md for the full walkthrough.
+-->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src * 'unsafe-inline' 'unsafe-eval' blob:; media-src * blob:; img-src * data: blob:;"
+    />
+    <title>Nebula</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #0a0a10; color: #f5f5f7;
+        font-family: system-ui, sans-serif; }
+      .center { display: flex; height: 100%; align-items: center; justify-content: center; }
+      a { color: #e11d2e; font-size: 24px; text-decoration: none; font-weight: 700; }
+    </style>
+    <script>
+      var TARGET = "__NEBULA_URL__";
+      function boot() {
+        if (TARGET && TARGET.indexOf("http") === 0) {
+          window.location.replace(TARGET);
+        } else {
+          document.getElementById("msg").textContent =
+            "Set your Nebula URL in webos/hosted-app/index.html and repackage.";
+        }
+      }
+    </script>
+  </head>
+  <body onload="boot()">
+    <div class="center"><a id="msg" href="/">NEBULA — launching…</a></div>
+  </body>
+</html>

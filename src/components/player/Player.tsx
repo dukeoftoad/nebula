@@ -1,0 +1,468 @@
+"use client";
+
+/**
+ * TV video player.
+ *
+ * - Streams via /api/stream/{token} (HTTP Range → 206 chunks, seekable)
+ * - D-pad: left/right = ±10s (when controls hidden) or between controls;
+ *   up/down = volume bar (visual) / move; OK = play/pause or activate
+ * - Back (461/Escape/Backspace) = exit to details
+ * - Controls auto-hide after 4s of inactivity
+ * - Resume: position saved to localStorage every 5s and restored on open
+ * - Quality switcher: fetches fresh source tokens and hot-swaps <video src>
+ */
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
+import { Focusable } from "@/components/tv/SpatialNav";
+import { getResume, saveResume, clearResume } from "@/lib/resume";
+import { formatClock, humanBytes } from "@/lib/format";
+import type { MediaSource } from "@/lib/types";
+
+const HIDE_AFTER_MS = 4000;
+
+export function Player({
+  movieId,
+  title,
+  initialToken,
+}: {
+  movieId: number;
+  title: string;
+  initialToken: string;
+}) {
+  const router = useRouter();
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const [token, setToken] = useState(initialToken);
+  const [playing, setPlaying] = useState(false);
+  const [current, setCurrent] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [buffering, setBuffering] = useState(true);
+  const [controlsVisible, setControlsVisible] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [sourcesOpen, setSourcesOpen] = useState(false);
+  const [sources, setSources] = useState<MediaSource[] | null>(null);
+  const [sourcesNote, setSourcesNote] = useState<string | null>(null);
+  const [ended, setEnded] = useState(false);
+
+  /* ---------- controls auto-hide ---------- */
+  // Track overlay state in a ref so timer callbacks see the latest value
+  const sourcesOpenRef = useRef(false);
+  useEffect(() => {
+    sourcesOpenRef.current = sourcesOpen;
+  }, [sourcesOpen]);
+
+  const poke = useCallback(() => {
+    setControlsVisible(true);
+    if (hideTimer.current) clearTimeout(hideTimer.current);
+    hideTimer.current = setTimeout(() => {
+      const v = videoRef.current;
+      if (v && !v.paused && !sourcesOpenRef.current) {
+        setControlsVisible(false);
+        // Drop focus so a stray OK press doesn't click an invisible control
+        const active = document.activeElement as HTMLElement | null;
+        if (active && active.dataset?.focusId) active.blur();
+      }
+    }, HIDE_AFTER_MS);
+  }, []);
+
+  useEffect(() => {
+    // Start the initial hide timer without any synchronous setState
+    hideTimer.current = setTimeout(() => {
+      const v = videoRef.current;
+      if (v && !v.paused && !sourcesOpenRef.current) setControlsVisible(false);
+    }, HIDE_AFTER_MS);
+    return () => {
+      if (hideTimer.current) clearTimeout(hideTimer.current);
+    };
+  }, []);
+
+  /* ---------- resume ---------- */
+  const resume = getResume(movieId);
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v) return;
+    if (resume && resume.position > 30) {
+      const onLoaded = () => {
+        v.currentTime = resume.position;
+      };
+      v.addEventListener("loadedmetadata", onLoaded, { once: true });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  /* ---------- progress persistence ---------- */
+  useEffect(() => {
+    // Capture the node now: refs are null by the time unmount cleanups run,
+    // but a detached media element still exposes currentTime/duration.
+    const vAtMount = videoRef.current;
+    const iv = setInterval(() => {
+      const v = videoRef.current;
+      if (!v || !v.duration || v.duration === Infinity) return;
+      saveResume({
+        movieId,
+        title,
+        poster: resume?.poster ?? null,
+        backdrop: resume?.backdrop ?? null,
+        position: v.currentTime,
+        duration: v.duration,
+        updatedAt: Date.now(),
+      });
+    }, 5000);
+    return () => {
+      const v = vAtMount;
+      if (v && v.duration && isFinite(v.duration) && v.currentTime > 5) {
+        saveResume({
+          movieId,
+          title,
+          poster: null,
+          backdrop: null,
+          position: v.currentTime,
+          duration: v.duration,
+          updatedAt: Date.now(),
+        });
+      }
+      clearInterval(iv);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [movieId, title]);
+
+  /* ---------- keyboard (player-level, capture) ---------- */
+  useEffect(() => {
+    function onKeydown(e: KeyboardEvent) {
+      const v = videoRef.current;
+      if (!v) return;
+      const isBack = e.keyCode === 461 || e.keyCode === 10009 || e.key === "Escape";
+
+      if (isBack) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (sourcesOpen) {
+          setSourcesOpen(false);
+          setControlsVisible(true);
+        } else {
+          router.back();
+        }
+        return;
+      }
+
+      if (e.key === "Enter" || e.key === " ") {
+        if (sourcesOpen) return; // overlay buttons handle activation
+        const active = document.activeElement as HTMLElement | null;
+        const onControl =
+          controlsVisible && active?.dataset?.focusId != null && active !== document.body;
+        if (onControl) {
+          // Let the focused control activate natively; keep controls alive.
+          poke();
+          return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        if (!controlsVisible) {
+          poke();
+        } else {
+          togglePlay();
+        }
+        return;
+      }
+
+      const seekBy = (delta: number) => {
+        e.preventDefault();
+        e.stopPropagation();
+        poke();
+        if (v.duration && isFinite(v.duration)) {
+          v.currentTime = Math.max(0, Math.min(v.duration - 0.5, v.currentTime + delta));
+        }
+      };
+
+      if (e.key === "ArrowLeft") {
+        if (!controlsVisible) seekBy(-10);
+        else poke();
+      } else if (e.key === "ArrowRight") {
+        if (!controlsVisible) seekBy(10);
+        else poke();
+      } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+        poke();
+      }
+    }
+    document.addEventListener("keydown", onKeydown, true);
+    return () => document.removeEventListener("keydown", onKeydown, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [controlsVisible, sourcesOpen, poke]);
+
+  function togglePlay() {
+    const v = videoRef.current;
+    if (!v) return;
+    if (v.paused) void v.play();
+    else v.pause();
+    poke();
+  }
+
+  function seek(delta: number) {
+    const v = videoRef.current;
+    if (v && v.duration && isFinite(v.duration)) {
+      v.currentTime = Math.max(0, Math.min(v.duration - 0.5, v.currentTime + delta));
+    }
+    poke();
+  }
+
+  async function openSources() {
+    poke();
+    if (!sources) {
+      try {
+        const res = await fetch(
+          `/api/sources?movieId=${movieId}&title=${encodeURIComponent(title)}`
+        );
+        const data = (await res.json()) as { sources?: MediaSource[]; note?: string };
+        setSources(data.sources ?? []);
+        setSourcesNote(data.note ?? null);
+      } catch {
+        setSourcesNote("Could not load sources");
+        setSources([]);
+      }
+    }
+    setSourcesOpen(true);
+    setControlsVisible(true);
+  }
+
+  async function switchSource(s: MediaSource) {
+    const v = videoRef.current;
+    const pos = v?.currentTime ?? 0;
+    const wasPlaying = v ? !v.paused : true;
+    setToken(s.token);
+    setSourcesOpen(false);
+    setBuffering(true);
+    setError(null);
+    // Restore position once the new source is ready
+    requestAnimationFrame(() => {
+      const nv = videoRef.current;
+      if (!nv) return;
+      const onLoaded = () => {
+        if (pos > 5) nv.currentTime = pos;
+        if (wasPlaying) void nv.play();
+      };
+      nv.addEventListener("loadedmetadata", onLoaded, { once: true });
+    });
+  }
+
+  const pct = duration > 0 ? Math.min(100, (current / duration) * 100) : 0;
+
+  return (
+    <div className="player-root" onMouseMove={poke}>
+      <video
+        ref={videoRef}
+        src={`/api/stream/${token}`}
+        autoPlay
+        playsInline
+        preload="metadata"
+        onClick={togglePlay}
+        onPlay={() => {
+          setPlaying(true);
+          setEnded(false);
+        }}
+        onPause={() => setPlaying(false)}
+        onTimeUpdate={(e) => setCurrent(e.currentTarget.currentTime)}
+        onDurationChange={(e) => setDuration(e.currentTarget.duration)}
+        onWaiting={() => setBuffering(true)}
+        onPlaying={() => setBuffering(false)}
+        onCanPlay={() => setBuffering(false)}
+        onEnded={() => {
+          setEnded(true);
+          setControlsVisible(true);
+          clearResume(movieId);
+        }}
+        onError={() => {
+          setBuffering(false);
+          setError(
+            "Playback failed. This TV's browser may not support the file's codec or container. MP4 / H.264 (and HEVC on UHD models) play best on webOS."
+          );
+        }}
+      />
+
+      {/* Buffering spinner */}
+      {buffering && !error && (
+        <div className="absolute inset-0 flex items-center justify-center">
+          <div className="spinner" />
+        </div>
+      )}
+
+      {/* Error overlay */}
+      {error && (
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-4 bg-black/80 px-10 text-center">
+          <p className="text-xl font-bold">Can&apos;t play this title</p>
+          <p className="max-w-xl text-sm leading-relaxed text-white/70">{error}</p>
+          <Focusable
+            id="player-error-back"
+            onClick={() => router.back()}
+            className="rounded-md bg-white px-6 py-2.5 text-sm font-bold text-black"
+          >
+            Back to details
+          </Focusable>
+        </div>
+      )}
+
+      {/* Finished overlay */}
+      {ended && !error && (
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-4 bg-black/70">
+          <p className="text-2xl font-black">{title}</p>
+          <p className="text-sm text-white/60">Finished</p>
+          <div className="flex gap-3">
+            <Focusable
+              id="player-ended-replay"
+              onClick={() => {
+                const v = videoRef.current;
+                if (v) {
+                  v.currentTime = 0;
+                  void v.play();
+                }
+              }}
+              className="rounded-md bg-white px-6 py-2.5 text-sm font-bold text-black"
+            >
+              Watch again
+            </Focusable>
+            <Focusable
+              id="player-ended-back"
+              onClick={() => router.back()}
+              className="rounded-md bg-white/20 px-6 py-2.5 text-sm font-bold"
+            >
+              Back
+            </Focusable>
+          </div>
+        </div>
+      )}
+
+      {/* Controls */}
+      <div className={`player-controls ${controlsVisible ? "" : "hidden"}`}>
+        <p className="mb-2 text-lg font-bold">{title}</p>
+
+        <Focusable
+          id="player-seekbar"
+          onClick={(e) => {
+            // Only genuine pointer clicks position-seek; keyboard Enter (detail 0) is a no-op here.
+            if (e.detail === 0) return;
+            const v = videoRef.current;
+            const rect = e.currentTarget.getBoundingClientRect();
+            const ratio = (e.clientX - rect.left) / rect.width;
+            if (v && v.duration && isFinite(v.duration)) v.currentTime = ratio * v.duration;
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "ArrowLeft") {
+              e.preventDefault();
+              e.stopPropagation();
+              seek(-10);
+            }
+            if (e.key === "ArrowRight") {
+              e.preventDefault();
+              e.stopPropagation();
+              seek(10);
+            }
+          }}
+          className="block w-full py-3"
+          ariaLabel="Seek bar"
+        >
+          <div className="seek-track w-full">
+            <div className="seek-fill" style={{ width: `${pct}%` }} />
+          </div>
+          <div className="mt-1 flex justify-between text-xs font-semibold text-white/70">
+            <span>{formatClock(current)}</span>
+            <span>-{formatClock(Math.max(0, duration - current))}</span>
+          </div>
+        </Focusable>
+
+        <div className="mt-2 flex items-center gap-3">
+          <Focusable
+            id="player-back10"
+            onClick={() => seek(-10)}
+            className="rounded-md px-4 py-2.5 text-lg font-bold hover:bg-white/15"
+            ariaLabel="Back 10 seconds"
+          >
+            ↺10
+          </Focusable>
+          <Focusable
+            id="player-play"
+            autoFocus
+            onClick={togglePlay}
+            className="rounded-md px-5 py-2.5 text-lg font-bold hover:bg-white/15"
+            ariaLabel={playing ? "Pause" : "Play"}
+          >
+            {playing ? "⏸" : "▶"}
+          </Focusable>
+          <Focusable
+            id="player-fwd10"
+            onClick={() => seek(10)}
+            className="rounded-md px-4 py-2.5 text-lg font-bold hover:bg-white/15"
+            ariaLabel="Forward 10 seconds"
+          >
+            10↻
+          </Focusable>
+
+          <div className="mx-2 h-8 w-px bg-white/15" />
+
+          <Focusable
+            id="player-quality"
+            onClick={openSources}
+            className="rounded-md px-4 py-2.5 text-sm font-bold hover:bg-white/15"
+          >
+            Sources / Quality
+          </Focusable>
+          <Focusable
+            id="player-exit"
+            onClick={() => router.back()}
+            className="rounded-md px-4 py-2.5 text-sm font-bold hover:bg-white/15"
+          >
+            Exit
+          </Focusable>
+        </div>
+      </div>
+
+      {/* Source / quality overlay */}
+      {sourcesOpen && (
+        <div className="overlay-backdrop flex items-center justify-center">
+          <div className="fade-in w-full max-w-2xl rounded-xl border border-white/10 bg-[var(--nb-surface)] p-6">
+            <h2 className="mb-1 text-xl font-black">Choose a source</h2>
+            <p className="mb-5 text-xs text-white/50">
+              Streams come from your configured Telegram channels — use the D-pad, press Back to close
+            </p>
+            <div className="no-scrollbar max-h-[50vh] space-y-2 overflow-y-auto pr-1">
+              {(sources ?? []).map((s, i) => (
+                <Focusable
+                  key={i}
+                  id={`src-${i}`}
+                  autoFocus={i === 0}
+                  onClick={() => void switchSource(s)}
+                  className={`flex w-full items-center justify-between gap-4 rounded-lg border p-4 text-left ${
+                    s.token === token
+                      ? "border-[var(--nb-accent)] bg-[var(--nb-surface-2)]"
+                      : "border-white/10 bg-[var(--nb-surface-2)]/60 hover:bg-[var(--nb-surface-2)]"
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className={`badge ${s.quality.startsWith("4K") ? "badge-4k" : "badge-quality"}`}>
+                        {s.quality}
+                      </span>
+                      {s.codec && <span className="badge badge-outline">{s.codec}</span>}
+                      {s.kind === "demo" && <span className="badge badge-outline">demo</span>}
+                    </div>
+                    <p className="mt-1.5 truncate text-sm font-semibold text-white/90">{s.fileName}</p>
+                    <p className="text-xs text-white/50">
+                      {humanBytes(s.sizeBytes)}
+                      {s.channel ? ` · @${s.channel}` : ""}
+                      {s.note ? ` · ${s.note}` : ""}
+                    </p>
+                  </div>
+                </Focusable>
+              ))}
+              {sources && sources.length === 0 && (
+                <p className="rounded-lg bg-white/5 p-4 text-sm text-white/60">
+                  {sourcesNote ?? "No sources found."}
+                </p>
+              )}
+              {sources === null && <div className="spinner mx-auto my-6" />}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
