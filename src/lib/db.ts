@@ -59,12 +59,15 @@ export async function ensureSchema(): Promise<Sql | null> {
         CREATE TABLE IF NOT EXISTS nebula_resume (
           movie_id INTEGER PRIMARY KEY,
           title TEXT NOT NULL,
+          poster TEXT,
           backdrop TEXT,
           position DOUBLE PRECISION NOT NULL DEFAULT 0,
           duration DOUBLE PRECISION NOT NULL DEFAULT 0,
           updated_at BIGINT NOT NULL
         )
       `;
+      // Migration for tables created before the poster column existed
+      await sql`ALTER TABLE nebula_resume ADD COLUMN IF NOT EXISTS poster TEXT`;
       await sql`
         CREATE INDEX IF NOT EXISTS idx_nebula_resume_updated_at
         ON nebula_resume (updated_at DESC)

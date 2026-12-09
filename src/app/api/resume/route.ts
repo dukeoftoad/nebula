@@ -21,12 +21,13 @@ export async function GET(req: NextRequest) {
     const rows = await sql<{
       movie_id: number;
       title: string;
+      poster: string | null;
       backdrop: string | null;
       position: number;
       duration: number;
       updated_at: string | number;
     }[]>`
-      SELECT movie_id, title, backdrop, position, duration, updated_at
+      SELECT movie_id, title, poster, backdrop, position, duration, updated_at
       FROM nebula_resume
       ORDER BY updated_at DESC
       LIMIT 30
@@ -35,6 +36,7 @@ export async function GET(req: NextRequest) {
     const entries: ResumeEntry[] = rows.map((r) => ({
       movieId: r.movie_id,
       title: r.title,
+      poster: r.poster,
       backdrop: r.backdrop,
       position: Number(r.position),
       duration: Number(r.duration),
@@ -80,10 +82,11 @@ export async function POST(req: NextRequest) {
     if (!sql) return json({ ok: false, synced: false });
 
     await sql`
-      INSERT INTO nebula_resume (movie_id, title, backdrop, position, duration, updated_at)
+      INSERT INTO nebula_resume (movie_id, title, poster, backdrop, position, duration, updated_at)
       VALUES (
         ${Math.trunc(body.movieId)},
         ${body.title.slice(0, 300)},
+        ${body.poster ?? null},
         ${body.backdrop ?? null},
         ${Number.isFinite(position) ? position : 0},
         ${Number.isFinite(duration) ? duration : 0},
@@ -91,6 +94,7 @@ export async function POST(req: NextRequest) {
       )
       ON CONFLICT (movie_id) DO UPDATE SET
         title = EXCLUDED.title,
+        poster = EXCLUDED.poster,
         backdrop = EXCLUDED.backdrop,
         position = EXCLUDED.position,
         duration = EXCLUDED.duration,

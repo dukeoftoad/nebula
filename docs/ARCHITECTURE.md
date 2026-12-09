@@ -50,9 +50,11 @@ Chromium-based). Consequences:
 
 - **Bounded memory:** at most one 512 KB MTProto part is buffered per stream
   (the pipe is `pull`-based, so backpressure is native).
-- **Bounded duration:** each request serves ≤16 MB, so a Vercel Hobby function
-  (300 s max) can deliver ~16 MB even at a modest 60 KB/s; at real speeds
-  (5-40 MB/s) a chunk takes well under a second of wall time.
+- **Bounded duration:** each request serves ≤16 MB, so a Vercel Hobby
+  function (300 s max per https://vercel.com/docs/plans/hobby; anonymous
+  unclaimed deployments cap at 60 s) can deliver ~16 MB even at a modest
+  60 KB/s; at real speeds (5-40 MB/s) a chunk takes well under a second of
+  wall time.
 - **Cheap seeking:** abandoning a response aborts the MTProto iterator via
   `request.signal`.
 
@@ -128,9 +130,9 @@ wants. Transcoding is listed as future work for incompatible codecs.
 | | Self-host (Docker) | Vercel Hobby |
 | --- | --- | --- |
 | MTProto connection | persistent, warm | per-invocation, globalThis cache |
-| Max response duration | unlimited | 300 s per function (verified Dec 2026) |
+| Max response duration | unlimited | 300 s per function (Hobby plan, per vercel.com/docs/plans/hobby); anonymous unclaimed deploys cap at 60 s |
 | Bandwidth | your LAN/VPS | 100 GB/month (4K-unfriendly) |
-| Runtime settings (channels) | writable via UI | env-only (read-only FS) |
+| Runtime settings (channels) | writable via UI | writable via UI when DATABASE_URL set (Neon/Supabase); else env-only |
 | Verdict | **best for 4K / daily TV use** | fine for UI + demo + light streaming |
 
 ## 7. Key decisions & research (verified during this build)
@@ -138,10 +140,12 @@ wants. Transcoding is listed as future work for incompatible codecs.
 - **teleproto over GramJS** — GramJS has had no npm release since 2025-02;
   teleproto is its actively-maintained fork (1.236.0, 2026-12-03) with the
   streaming API we need.
-- **Vercel Hobby limits** (checked against official docs, Dec 2026): Fluid
-  compute, 300 s max duration (default and max), 2 GB RAM, 100 GB/month fast
-  data transfer, non-commercial use. Sources: vercel.com/docs/functions/limitations,
-  vercel.com/docs/plans/hobby.
+- **Vercel Hobby limits** (per https://vercel.com/docs/plans/hobby, checked
+  Dec 2026): max function duration **300 s**; 100 GB/month fast data
+  transfer (+10 GB fast origin transfer); ~360 GB-hrs provisioned memory;
+  non-commercial use. Empirical note: *anonymous/unclaimed* deployments are
+  rejected above 60 s maxDuration (actual deploy error) — claim the project
+  first, then 300 s applies.
 - **webOS facts** (checked against webostv.developer.lge.com): browser engine
   per webOS version (4.x→C53 … 25→C120), Back keycode 461, Magic Remote
   pointer = mouse, HEVC support on webOS 4+/UHD models, hosted web apps = thin

@@ -120,7 +120,8 @@ Notes:
   extended, so the response always covers the requested bytes.
 - Client disconnects abort the upstream MTProto download immediately
   (`request.signal`).
-- Vercel: `maxDuration: 300` (Hobby plan maximum).
+- Vercel: `maxDuration: 300` (Hobby plan maximum, per
+  vercel.com/docs/plans/hobby; anonymous unclaimed deployments cap at 60 s).
 
 ## POST /api/pin
 

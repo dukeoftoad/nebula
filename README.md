@@ -47,7 +47,7 @@ vercel                      # import repo, set env vars, deploy
 ```
 
 Read [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) for the trade-offs (Vercel
-Hobby: 300 s function cap — fine; 100 GB/month transfer — limits 4K use) and
+Hobby: 300 s function cap (60 s before you claim the deployment); 100 GB/month transfer — limits 4K use) and
 the recommended 4K setup.
 
 ## Enabling the real catalog

@@ -11,8 +11,12 @@
  *  - Telegram offsets are 4096-aligned; the served range is adjusted so it
  *    always covers the requested bytes.
  *
- * Vercel: maxDuration 300s = the current Hobby plan maximum (verified
- * Dec 2026 against https://vercel.com/docs/functions/limitations).
+ * Vercel: maxDuration 300s = the Hobby plan maximum (verified Dec 2026
+ * against https://vercel.com/docs/plans/hobby). Note: anonymous/temporary
+ * (unclaimed) deployments are capped at 60s — the deploy fails above that —
+ * so lower to 60 if deploying before claiming, or self-host. Each response
+ * is chunk-capped (STREAM_CHUNK_MB), so requests complete quickly and the
+ * browser fetches follow-up ranges.
  */
 import { NextRequest } from "next/server";
 import { json, guard } from "@/lib/api";

@@ -41,7 +41,7 @@ Point `tv.example.com` at your server, open the URL on the TV, bookmark it.
 
 ### Why self-hosting wins for 4K
 
-- No 300 s function cap — a slow client just streams longer
+- No per-function duration cap — a slow client just streams longer
 - No 100 GB/month egress quota (one 4K movie can be 15-50 GB)
 - Persistent MTProto connection → instant channel search
 - LAN bandwidth to the TV is typically 100-1000 MB/s
@@ -71,16 +71,20 @@ vercel --prod
 
 Verified platform limits (December 2026, official docs):
 
-- Fluid Compute: **300 s max function duration** (default AND maximum on
-  Hobby) — our 16 MB chunk cap fits comfortably
-- **2 GB** memory, 1 vCPU (Standard instance)
+- Function duration: **300 s max** on the Hobby plan (per
+  https://vercel.com/docs/plans/hobby) — our 16 MB chunk cap fits
+  comfortably. Note: anonymous/unclaimed deployments are rejected above
+  60 s (actual deploy error) — claim the project to unlock 300 s
+- Memory: ~360 GB-hrs provisioned memory per month (per
+  vercel.com/docs/plans/hobby)
 - **100 GB/month** fast data transfer — roughly 2-6 1080p movies or ~1 heavy
   4K remux per month; the plan is also **non-commercial use only**
-- Read-only filesystem → channel list comes from `TELEGRAM_CHANNELS` env only
-  (the Settings page shows read-only)
+- Read-only filesystem → set `DATABASE_URL` (Neon/Supabase) to make channels
+  and resume progress writable via the Settings page; without it, channels
+  come from `TELEGRAM_CHANNELS` env only
 
 Practical Vercel recipe: cap `STREAM_CHUNK_MB=8`, prefer 1080p sources, and
-set `maxDuration` already configured in `vercel.json` (300). If you need real
+set `maxDuration` already configured in the stream route (300). If you need real
 4K, run Option A and keep Vercel for the catalog UI.
 
 ## Option C — Local development

@@ -23,10 +23,14 @@ const HIDE_AFTER_MS = 4000;
 export function Player({
   movieId,
   title,
+  poster,
+  backdrop,
   initialToken,
 }: {
   movieId: number;
   title: string;
+  poster?: string | null;
+  backdrop?: string | null;
   initialToken: string;
 }) {
   const router = useRouter();
@@ -102,8 +106,8 @@ export function Player({
       saveResume({
         movieId,
         title,
-        poster: resume?.poster ?? null,
-        backdrop: resume?.backdrop ?? null,
+        poster: poster ?? resume?.poster ?? null,
+        backdrop: backdrop ?? resume?.backdrop ?? null,
         position: v.currentTime,
         duration: v.duration,
         updatedAt: Date.now(),
@@ -115,8 +119,8 @@ export function Player({
         saveResume({
           movieId,
           title,
-          poster: null,
-          backdrop: null,
+          poster: poster ?? null,
+          backdrop: backdrop ?? null,
           position: v.currentTime,
           duration: v.duration,
           updatedAt: Date.now(),

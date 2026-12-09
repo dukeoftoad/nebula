@@ -50,9 +50,11 @@ Executed with `curl` against `http://localhost:3000`; evidence in build logs:
 - **Channel discovery** — `iterMessages` filter/params verified from the
   library's types; scoring/matching fully unit-tested; live channel search
   needs a configured account.
-- **Vercel deployment** — `vercel.json` sets `maxDuration: 300` (verified as
-  the current Hobby maximum against official docs); not deployed from this
-  sandbox.
+- **Vercel deployment** — deployed from this sandbox as a temporary
+  (anonymous) production deployment and verified live (home page, health,
+  movie API). The anonymous tier rejected `maxDuration > 60` (actual deploy
+  error), so that build runs at 60 s; the repo keeps 300 s per the Hobby
+  plan docs (vercel.com/docs/plans/hobby) for claimed deployments.
 - **webOS hosted-app packaging** — `appinfo.json`/redirect shell follow LG's
   documented format; `ares-package` not executed here (no TV).
 
@@ -69,8 +71,10 @@ Executed with `curl` against `http://localhost:3000`; evidence in build logs:
 
 Claims checked against primary sources during this build:
 
-- **Vercel Hobby**: 300 s max duration (default and max, Fluid), 2 GB RAM,
-  100 GB/month fast transfer, non-commercial — vercel.com/docs/functions/limitations,
+- **Vercel Hobby**: 300 s max function duration per vercel.com/docs/plans/hobby
+  (checked 2026-12-10); anonymous/unclaimed deployments are rejected above
+  60 s (actual deploy error from this build). 100 GB/month fast transfer
+  (+10 GB fast origin), ~360 GB-hrs provisioned memory, non-commercial —
   vercel.com/docs/plans/hobby, vercel.com/changelog (Jun 2025 Fluid update),
   re-checked 2026-12-09.
 - **webOS**: engine per version (webOS 4.x→Chromium 53, 22→87, 24→108,

@@ -34,5 +34,13 @@ export default async function WatchPage({
     // Unknown movie and no fallback title — still playable, keep payload name
   }
 
-  return <Player movieId={movieId} title={displayTitle} initialToken={src} />;
+  return (
+    <Player
+      movieId={movieId}
+      title={displayTitle}
+      poster={movie?.poster ?? null}
+      backdrop={movie?.backdrop ?? null}
+      initialToken={src}
+    />
+  );
 }

@@ -9,6 +9,7 @@ CREATE TABLE IF NOT EXISTS nebula_channels (
 CREATE TABLE IF NOT EXISTS nebula_resume (
   movie_id INTEGER PRIMARY KEY,
   title TEXT NOT NULL,
+  poster TEXT,
   backdrop TEXT,
   position DOUBLE PRECISION NOT NULL DEFAULT 0,
   duration DOUBLE PRECISION NOT NULL DEFAULT 0,

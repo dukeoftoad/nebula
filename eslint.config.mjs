@@ -12,6 +12,8 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Vercel CLI build output (created by `vercel deploy` locally):
+    ".vercel/**",
     // Plain Node CLI scripts (CommonJS) and webOS packaging assets:
     "scripts/**",
     "webos/**",
