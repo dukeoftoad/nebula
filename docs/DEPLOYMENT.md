@@ -1,4 +1,4 @@
-# Deployment guide
+# Deployment guide for APP
 
 Nebula runs as a single Next.js app. Choose the topology that matches how you
 watch:
