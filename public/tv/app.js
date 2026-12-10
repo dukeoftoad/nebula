@@ -6,7 +6,7 @@
   var state = {
     view: "home", catalog: null, movie: null, movieId: 0, sources: null,
     sourcesNote: "", modal: "", token: "", title: "", playing: false,
-    pickerPosition: 0, genreId: 0,
+    pickerPosition: 0, genreId: 0, speed: 1,
     controlsVisible: true, buffering: true, current: 0, duration: 0,
     resumeAt: 0, lastSave: 0, ended: false, error: "", searchQuery: "",
     loading: false, pinError: "", pinRequired: false
@@ -287,7 +287,7 @@
       '<div class="buffering" id="tv-buffer"></div><div class="player-prompt" id="tv-player-prompt">' + button("resume-play", "▶ &nbsp; Start playback", "primary") + '</div>' +
       '<div class="player-bottom" id="tv-player-controls"><div class="seek-line"><div class="seek-fill" id="tv-seek-fill"></div><button class="seek-hit" data-action="seek-bar" aria-label="Seek"></button></div>' +
       '<div class="player-times" id="tv-player-times">0:00 &nbsp; / &nbsp; --:--</div><div class="player-controls-row">' +
-      button("seek-back", "↶ 10s") + button("toggle-play", "Ⅱ", "play") + button("seek-forward", "10s ↷") +
+      button("seek-back", "↶ 10s") + button("toggle-play", "Ⅱ", "play") + button("seek-forward", "10s ↷") + button("speed", "1×") +
       button("audio", "Audio", "", 'id="tv-audio-button" style="display:none"') +
       button("subtitles", "Subtitles", "", 'id="tv-sub-button" style="display:none"') +
       button("player-sources", "Sources") + button("exit-player", "Exit") +
@@ -408,11 +408,20 @@
     if (type === "audio") {
       var tracks = currentVideo.audioTracks, i;
       if (tracks && tracks[index]) for (i = 0; i < tracks.length; i += 1) tracks[i].enabled = i === index;
+    } else if (type === "speed") {
+      var speeds = [0.75, 1, 1.25, 1.5, 2];
+      if (speeds[index]) {
+        currentVideo.playbackRate = speeds[index];
+        state.speed = speeds[index];
+        var speedButton = document.querySelector('[data-action="speed"]');
+        if (speedButton) speedButton.textContent = state.speed + "×";
+      }
     } else {
       var captions = currentVideo.textTracks, visibleIndex = -1, j;
       if (captions) for (j = 0; j < captions.length; j += 1) {
         if (captions[j].kind === "subtitles" || captions[j].kind === "captions") {
-          visibleIndex += 1; captions[j].mode = visibleIndex === index ? "showing" : "disabled";
+          visibleIndex += 1;
+          captions[j].mode = index > 0 && visibleIndex === index - 1 ? "showing" : "disabled";
         }
       }
     }
@@ -437,12 +446,26 @@
     } else {
       tracks = currentVideo.textTracks;
       if (!tracks) return;
+      var anyShowing = false;
       for (i = 0; i < tracks.length; i += 1) {
         tr = tracks[i];
-        if (tr.kind === "subtitles" || tr.kind === "captions") items.push({ label: tr.label || tr.language || ("Subtitle " + (items.length + 1)), enabled: tr.mode === "showing" });
+        if (tr.kind === "subtitles" || tr.kind === "captions") {
+          if (tr.mode === "showing") anyShowing = true;
+          items.push({ label: tr.label || tr.language || ("Subtitle " + (items.length + 1)), enabled: tr.mode === "showing" });
+        }
       }
-      if (items.length) playerModal("Subtitles", items, "subtitles");
+      if (items.length) {
+        items.unshift({ label: "Off", enabled: !anyShowing });
+        playerModal("Subtitles", items, "subtitles");
+      }
     }
+  }
+  function openSpeedPicker() {
+    var values = [0.75, 1, 1.25, 1.5, 2], items = [], i;
+    for (i = 0; i < values.length; i += 1) {
+      items.push({ label: values[i] + "×", enabled: values[i] === state.speed });
+    }
+    playerModal("Playback speed", items, "speed");
   }
   function exitPlayer() {
     saveResume();
@@ -484,7 +507,7 @@
     }
     if (best) {
       best.focus();
-      if (best.scrollIntoView) best.scrollIntoView({ block: "nearest", inline: "nearest" });
+      if (best.scrollIntoView) best.scrollIntoView();
     }
   }
   function back() {
@@ -550,6 +573,7 @@
     }
     else if (action === "audio") openTrackPicker("audio");
     else if (action === "subtitles") openTrackPicker("subtitles");
+    else if (action === "speed") openSpeedPicker();
     else if (action === "track-select") selectTrack(Number(el.getAttribute("data-track")), el.getAttribute("data-track-type"));
     else if (action === "close-player-modal") closePlayerModal();
     else if (action === "player-sources") { state.modal = "sources"; openSources(); }
@@ -575,6 +599,9 @@
         return;
       }
       if (state.view === "player") {
+        if (target && target.getAttribute && target.getAttribute("data-action") === "seek-bar" && (key === 37 || key === 39)) {
+          event.preventDefault(); seek(key === 37 ? -10 : 10); return;
+        }
         if (key === 37 && !state.controlsVisible) { event.preventDefault(); seek(-10); return; }
         if (key === 39 && !state.controlsVisible) { event.preventDefault(); seek(10); return; }
         if (key === 13 || key === 32) {
