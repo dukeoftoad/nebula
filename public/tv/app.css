@@ -139,3 +139,21 @@ button:disabled { opacity:.55; cursor:default; }
 
 /* Keep recovery actions separated and easy to select with the Magic Remote. */
 .player-prompt .tv-btn { margin: 0 8px 10px; }
+
+/* Large, high-contrast seek buttons for older webOS browsers and Magic Remote focus. */
+.player-controls-row .tv-btn.seek-control {
+  min-width: 104px;
+  padding: 13px 20px;
+  border: 1px solid rgba(255,255,255,.34);
+  background: rgba(255,255,255,.13);
+  color: #fff;
+  font-size: 17px;
+  font-weight: 800;
+}
+.player-controls-row .tv-btn.seek-control:focus,
+.player-controls-row .tv-btn.seek-control:focus-visible {
+  outline: 3px solid #fff;
+  outline-offset: 3px;
+  background: #ed3348;
+  color: #fff;
+}
