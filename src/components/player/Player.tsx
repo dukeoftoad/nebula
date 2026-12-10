@@ -304,11 +304,13 @@ export function Player({
         }
       };
 
+      const active = document.activeElement as HTMLElement | null;
+      const focusedControl = active?.dataset?.focusId != null && active !== document.body;
       if (e.key === "ArrowLeft") {
-        if (!controlsVisible) seekBy(-10);
+        if (!controlsVisible || !focusedControl) seekBy(-10);
         else poke();
       } else if (e.key === "ArrowRight") {
-        if (!controlsVisible) seekBy(10);
+        if (!controlsVisible || !focusedControl) seekBy(10);
         else poke();
       } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
         poke();
@@ -352,8 +354,43 @@ export function Player({
 
   function seek(delta: number) {
     const v = videoRef.current;
-    if (v && v.duration && isFinite(v.duration)) {
-      v.currentTime = Math.max(0, Math.min(v.duration - 0.5, v.currentTime + delta));
+    if (!v) return;
+    let target = Math.max(0, (Number.isFinite(v.currentTime) ? v.currentTime : current) + delta);
+    if (Number.isFinite(v.duration) && v.duration > 0) {
+      target = Math.min(Math.max(0, v.duration - 0.25), target);
+    } else if (v.seekable.length > 0) {
+      let found = false;
+      for (let i = 0; i < v.seekable.length; i++) {
+        const start = v.seekable.start(i);
+        const end = v.seekable.end(i);
+        if (target >= start - 0.5 && target <= end) {
+          target = Math.max(start, Math.min(end - 0.25, target));
+          found = true;
+          break;
+        }
+      }
+      if (!found) {
+        target = delta < 0
+          ? v.seekable.start(0)
+          : Math.max(0, v.seekable.end(v.seekable.length - 1) - 0.25);
+      }
+    } else {
+      setError("Seeking is not available for this stream yet.");
+      poke();
+      return;
+    }
+    try {
+      if (typeof v.fastSeek === "function") v.fastSeek(target);
+      else v.currentTime = target;
+      setCurrent(target);
+      setError(null);
+    } catch {
+      try {
+        v.currentTime = target;
+        setCurrent(target);
+      } catch {
+        setError("This stream does not support seeking at the moment.");
+      }
     }
     poke();
   }
