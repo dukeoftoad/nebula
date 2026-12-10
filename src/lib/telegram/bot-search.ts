@@ -13,13 +13,24 @@ import { parseFileName } from "@/lib/normalize";
 import { getTelegramSearchBotAsync } from "@/lib/settings";
 
 const SEARCH_WAIT_MS = 14_000;
-const FILE_WAIT_MS = 28_000;
+const FILE_WAIT_MS = 42_000;
 const POLL_MS = 700;
 const RESULT_TTL_SEC = 5 * 60;
 
+interface BotStartLink { bot: string; startParam: string; }
 interface BotSelection {
-  v: 1; bot: string; messageId: number; data: string; label: string; sizeBytes: number; exp: number;
+  v: 1;
+  bot: string;
+  messageId: number;
+  action: "callback" | "start";
+  data?: string;
+  startBot?: string;
+  startParam?: string;
+  label: string;
+  sizeBytes: number;
+  exp: number;
 }
+interface BotButtonAction { text: string; data?: Buffer; startLink?: BotStartLink; }
 interface BotDocument { messageId: number; name: string; size: number; mime: string; height: number | null; }
 function delay(ms: number): Promise<void> { return new Promise((resolve) => setTimeout(resolve, ms)); }
 function encode(value: Buffer | Uint8Array | string): string { return Buffer.from(value).toString("base64url"); }
@@ -29,6 +40,43 @@ function signSelection(payload: Omit<BotSelection, "v" | "exp">): string {
   const signature = crypto.createHmac("sha256", appSecret()).update(body).digest("base64url");
   return body + "." + signature;
 }
+function isBotUsername(value: unknown): value is string {
+  return typeof value === "string" && /^[a-zA-Z][a-zA-Z0-9_]{4,31}$/.test(value);
+}
+
+/** Accept only Telegram private-bot deep links, never arbitrary external URLs. */
+function parseBotStartLink(raw: unknown): BotStartLink | null {
+  if (typeof raw !== "string" || raw.length > 2048) return null;
+  try {
+    const url = new URL(raw.trim());
+    let bot = "";
+    let startParam = "";
+
+    if (url.protocol === "tg:" && url.hostname.toLowerCase() === "resolve") {
+      bot = url.searchParams.get("domain") ?? "";
+      if (url.searchParams.has("startgroup") || url.searchParams.has("startchannel")) return null;
+      startParam = url.searchParams.get("start") ?? "";
+    } else if (
+      (url.protocol === "https:" || url.protocol === "http:") &&
+      ["t.me", "telegram.me", "telegram.dog", "www.t.me", "www.telegram.me", "www.telegram.dog"].includes(url.hostname.toLowerCase())
+    ) {
+      const segments = url.pathname.split("/").filter(Boolean);
+      if (segments.length !== 1) return null;
+      bot = segments[0];
+      if (url.searchParams.has("startgroup") || url.searchParams.has("startchannel")) return null;
+      startParam = url.searchParams.get("start") ?? "";
+    } else {
+      return null;
+    }
+
+    if (!isBotUsername(bot)) return null;
+    if (startParam && !/^[A-Za-z0-9_-]{1,64}$/.test(startParam)) return null;
+    return { bot, startParam };
+  } catch {
+    return null;
+  }
+}
+
 function verifySelection(token: string): BotSelection | null {
   const dot = token.lastIndexOf(".");
   if (dot < 1) return null;
@@ -38,10 +86,25 @@ function verifySelection(token: string): BotSelection | null {
   if (received.length !== expected.length || !crypto.timingSafeEqual(received, expected)) return null;
   try {
     const value = JSON.parse(Buffer.from(body, "base64url").toString("utf8")) as BotSelection;
-    if (value.v !== 1 || typeof value.bot !== "string" || !/^[a-zA-Z][a-zA-Z0-9_]{4,31}$/.test(value.bot) ||
-      !Number.isInteger(value.messageId) || typeof value.data !== "string" || typeof value.exp !== "number" ||
-      value.exp * 1000 < Date.now()) return null;
-    return value;
+    // Tokens created before the start-link workflow was added remain valid
+    // until their normal five-minute expiry.
+    const action = value.action ?? "callback";
+    if (value.v !== 1 || !isBotUsername(value.bot) ||
+      !Number.isInteger(value.messageId) || typeof value.label !== "string" ||
+      typeof value.sizeBytes !== "number" || !Number.isFinite(value.sizeBytes) ||
+      typeof value.exp !== "number" || value.exp * 1000 < Date.now()) return null;
+
+    if (action === "callback") {
+      if (typeof value.data !== "string" || !value.data) return null;
+      return { ...value, action };
+    }
+    if (action === "start") {
+      if (!isBotUsername(value.startBot) || typeof value.startParam !== "string" ||
+        value.startParam.length > 64 ||
+        (value.startParam !== "" && !/^[A-Za-z0-9_-]+$/.test(value.startParam))) return null;
+      return { ...value, action };
+    }
+    return null;
   } catch { return null; }
 }
 
@@ -85,43 +148,99 @@ function parseSize(text: string): number {
   const factor = unit === "B" ? 1 : unit === "KB" ? 1024 : unit === "MB" ? 1024 ** 2 : unit === "GB" ? 1024 ** 3 : 1024 ** 4;
   return Number.isFinite(amount) ? Math.round(amount * factor) : 0;
 }
-function callbackData(button: unknown): { text: string; data: Buffer } | null {
+function buttonAction(button: unknown): BotButtonAction | null {
   const b = button as {
     text?: string;
     data?: Buffer | Uint8Array;
-    type?: { data?: Buffer | Uint8Array; className?: string };
+    url?: string;
+    type?: { data?: Buffer | Uint8Array; url?: string; className?: string };
   };
   const text = b.text?.trim() ?? "";
   if (!text) return null;
-  // teleproto layer 229+ represents callbacks as KeyboardInlineButton.type.data.
+
+  // teleproto layer 229+ wraps callback and URL buttons in KeyboardInlineButton.type.
   const typedData = b.type?.data;
   if (typedData && (Buffer.isBuffer(typedData) || typedData instanceof Uint8Array)) {
     return { text, data: Buffer.from(typedData) };
   }
-  // Support older keyboard button payloads as well.
+  // Support older callback-button payloads as well.
   if (b.data && (Buffer.isBuffer(b.data) || b.data instanceof Uint8Array)) {
     return { text, data: Buffer.from(b.data) };
   }
-  return null;
+
+  const url = b.type?.url ?? b.url;
+  const startLink = parseBotStartLink(url);
+  return startLink ? { text, startLink } : null;
 }
+
+function hasVideoHint(label: string): boolean {
+  return /\.(mp4|m4v|mkv|mov|webm|avi|mpeg|mpg)\b/i.test(label) ||
+    /\b(2160p|4k|1080p|720p|480p)\b/i.test(label) ||
+    /\[?\d+(?:[.,]\d+)?\s*(?:MB|GB|TB)\]?/i.test(label);
+}
+
+/** Find Telegram start links in inline keyboards and explicitly linked message text. */
+function startLinksFromMessage(message: Api.Message): Array<{ link: BotStartLink; label: string }> {
+  const found: Array<{ link: BotStartLink; label: string }> = [];
+  const seen = new Set<string>();
+  const add = (raw: unknown, label: string) => {
+    const link = parseBotStartLink(raw);
+    if (!link) return;
+    const key = link.bot.toLowerCase() + ":" + link.startParam;
+    if (seen.has(key)) return;
+    seen.add(key);
+    found.push({ link, label: label.trim() || link.bot });
+  };
+
+  const markup = (message as unknown as { replyMarkup?: { rows?: Array<{ buttons?: unknown[] }> } }).replyMarkup;
+  for (const row of markup?.rows ?? []) {
+    for (const rawButton of row.buttons ?? []) {
+      const action = buttonAction(rawButton);
+      if (action?.startLink) add((rawButton as { type?: { url?: string }; url?: string }).type?.url ??
+        (rawButton as { url?: string }).url, action.text);
+    }
+  }
+
+  const text = typeof message.message === "string" ? message.message : "";
+  const entities = (message as unknown as {
+    entities?: Array<{ url?: string; offset?: number; length?: number }>;
+  }).entities ?? [];
+  for (const entity of entities) {
+    const displayText = Number.isInteger(entity.offset) && Number.isInteger(entity.length)
+      ? text.slice(entity.offset, entity.offset! + entity.length!)
+      : "";
+    const url = entity.url ?? displayText;
+    add(url, displayText || text);
+  }
+  const inlineUrls = text.match(/(?:https?:\/\/(?:t\.me|telegram\.me|telegram\.dog)\/[^\s<>"']+|tg:\/\/resolve\?[^\s<>"']+)/gi) ?? [];
+  for (const rawUrl of inlineUrls) add(rawUrl.replace(/[.,;!?)}\]]+$/, ""), text);
+  return found;
+}
+
 function selectionsFromMessage(message: Api.Message, bot: string): MediaSource[] {
   const markup = (message as unknown as { replyMarkup?: { rows?: Array<{ buttons?: unknown[] }> } }).replyMarkup;
   if (!markup?.rows) return [];
   const sources: MediaSource[] = [];
   for (const row of markup.rows) {
     for (const rawButton of row.buttons ?? []) {
-      const button = callbackData(rawButton);
+      const button = buttonAction(rawButton);
       if (!button) continue;
       const label = button.text;
-      if (/send all|trending|searches|^\s*\d+\s*\/\s*\d+\s*$/i.test(label)) continue;
-      const hasVideoHint = /\.(mp4|m4v|mkv|mov|webm|avi|mpeg|mpg)\b/i.test(label) ||
-        /\b(2160p|4k|1080p|720p|480p)\b/i.test(label) ||
-        /\[?\d+(?:[.,]\d+)?\s*(?:MB|GB|TB)\]?/i.test(label);
-      if (!hasVideoHint) continue;
+      if (/send all|trending|searches|^\s*\d+\s*\/\s*\d+\s*$/i.test(label) || !hasVideoHint(label)) continue;
+
       const parsed = parseFileName(label);
       const sizeBytes = parseSize(label);
+      const selection: Omit<BotSelection, "v" | "exp"> = button.startLink
+        ? {
+            bot, messageId: message.id, action: "start",
+            startBot: button.startLink.bot, startParam: button.startLink.startParam, label, sizeBytes,
+          }
+        : {
+            bot, messageId: message.id, action: "callback",
+            data: encode(button.data ?? Buffer.alloc(0)), label, sizeBytes,
+          };
       sources.push({
-        token: signSelection({ bot, messageId: message.id, data: encode(button.data), label, sizeBytes }),
+        token: signSelection(selection),
         label: parsed.title || label, quality: parsed.quality, codec: parsed.codec, sizeBytes,
         channel: bot, kind: "bot-result", fileName: label,
       });
@@ -178,45 +297,122 @@ export async function searchWithTelegramBot(title: string): Promise<MediaSource[
   throw new Error("The Telegram search bot did not return a video or selectable result. Check its username and that your Telegram account has started it.");
 }
 
-/** Invokes a result button, then waits only for a newly delivered/edited video document. */
+function documentKey(message: Api.Message): string | null {
+  const doc = extractDocument(message);
+  if (!doc) return null;
+  const media = message.media as Api.MessageMediaDocument;
+  const documentId = media.document instanceof Api.Document ? media.document.id.toString() : "";
+  return message.id + ":" + documentId;
+}
+
+async function existingDocumentKeys(
+  client: Awaited<ReturnType<typeof getTelegramClient>>,
+  entity: unknown
+): Promise<Set<string>> {
+  const messages = await client.getMessages(entity as Parameters<typeof client.getMessages>[0], { limit: 50 });
+  const keys = new Set<string>();
+  for (const item of messages) {
+    if (!(item instanceof Api.Message)) continue;
+    const key = documentKey(item);
+    if (key) keys.add(key);
+  }
+  return keys;
+}
+
+/** Performs Telegram's native deep-link Start action, including its start parameter. */
+async function startBotFromLink(
+  client: Awaited<ReturnType<typeof getTelegramClient>>,
+  link: BotStartLink,
+  entity: unknown
+): Promise<void> {
+  if (!(entity instanceof Api.User) || entity.bot !== true) {
+    throw new Error("The selected Telegram link does not resolve to a bot account.");
+  }
+
+  if (!link.startParam) {
+    // A plain t.me/<bot> link produces Telegram's ordinary Start button.
+    await client.sendMessage(entity as Parameters<typeof client.sendMessage>[0], { message: "/start" });
+    return;
+  }
+
+  if (entity.accessHash == null) throw new Error("Telegram did not provide the bot access hash required to start this result.");
+  await client.invoke(new Api.messages.StartBot({
+    bot: new Api.InputUser({ userId: entity.id, accessHash: entity.accessHash }),
+    peer: new Api.InputPeerUser({ userId: entity.id, accessHash: entity.accessHash }),
+    randomId: bigInt(crypto.randomBytes(8).readBigInt64LE().toString()),
+    startParam: link.startParam,
+  }));
+}
+
+/** Runs the full selection → optional bot Start/deep-link → new file workflow. */
 export async function selectTelegramBotResult(token: string): Promise<MediaSource> {
   const selection = verifySelection(token);
   if (!selection) throw new Error("This search result expired. Search for the movie again.");
   const client = await getTelegramClient();
-  const entity = await getEntity(selection.bot);
 
-  // Record documents already in the chat so a previous movie result can never
-  // be mistaken for the file requested by this button.
-  const before = await client.getMessages(entity as Parameters<typeof client.getMessages>[0], { limit: 50 });
-  const existingDocuments = new Set<string>();
-  for (const item of before) {
-    if (!(item instanceof Api.Message)) continue;
-    const doc = extractDocument(item);
-    if (doc) {
-      const media = item.media as Api.MessageMediaDocument;
-      const documentId = media.document instanceof Api.Document ? media.document.id.toString() : "";
-      existingDocuments.add(item.id + ":" + documentId);
-    }
+  let activeBot = selection.bot;
+  let entity = await getEntity(activeBot);
+  let existingDocuments = await existingDocumentKeys(client, entity);
+  let startLink: BotStartLink | null = selection.action === "start"
+    ? { bot: selection.startBot!, startParam: selection.startParam! }
+    : null;
+
+  if (selection.action === "callback") {
+    const answer = await client.invoke(new Api.messages.GetBotCallbackAnswer({
+      peer: entity as never,
+      msgId: selection.messageId,
+      data: Buffer.from(selection.data!, "base64url"),
+    })) as { url?: string | null };
+
+    // Some bots return the file's t.me deep link as the callback answer URL.
+    startLink = parseBotStartLink(answer?.url);
   }
 
-  await client.invoke(new Api.messages.GetBotCallbackAnswer({
-    peer: entity as never, msgId: selection.messageId, data: Buffer.from(selection.data, "base64url"),
-  }));
+  if (startLink) {
+    activeBot = startLink.bot;
+    entity = await getEntity(activeBot);
+    // Snapshot the destination chat before pressing Start, so old files are ignored.
+    existingDocuments = await existingDocumentKeys(client, entity);
+    await startBotFromLink(client, startLink, entity);
+  }
 
   const deadline = Date.now() + FILE_WAIT_MS;
   while (Date.now() < deadline) {
     const items = await client.getMessages(entity as Parameters<typeof client.getMessages>[0], { limit: 50 });
     const candidates = items
-      .filter((item): item is Api.Message => item instanceof Api.Message && !item.out && item.id >= selection.messageId)
+      .filter((item): item is Api.Message => item instanceof Api.Message && !item.out)
       .sort((a, b) => b.id - a.id);
+
     for (const message of candidates) {
       const doc = extractDocument(message);
       if (!doc) continue;
-      const media = message.media as Api.MessageMediaDocument;
-      const documentId = media.document instanceof Api.Document ? media.document.id.toString() : "";
-      if (!existingDocuments.has(message.id + ":" + documentId)) return sourceFor(selection.bot, doc);
+      const key = documentKey(message);
+      if (key && !existingDocuments.has(key)) return sourceFor(activeBot, doc);
+    }
+
+    // A callback can edit its reply or post a follow-up containing the actual
+    // t.me/... ?start=... link. Follow that link just like Telegram's Start button.
+    if (!startLink) {
+      for (const message of candidates) {
+        if (message.id <= selection.messageId) continue;
+        const links = startLinksFromMessage(message);
+        const selectedLabel = selection.label.trim().toLowerCase();
+        const followUp = links.find((item) => item.label.trim().toLowerCase() === selectedLabel) ??
+          links.find((item) => hasVideoHint(item.label)) ?? links[0];
+        if (!followUp) continue;
+
+        startLink = followUp.link;
+        activeBot = startLink.bot;
+        entity = await getEntity(activeBot);
+        existingDocuments = await existingDocumentKeys(client, entity);
+        await startBotFromLink(client, startLink, entity);
+        break;
+      }
     }
     await delay(POLL_MS);
   }
-  throw new Error("The bot did not send a new video file after the result was selected. Try another result or check whether the bot requires an extra confirmation.");
+
+  throw new Error(
+    "The bot did not send a new video after the selection and Start steps. The bot may require another confirmation or may have returned an unsupported link."
+  );
 }
