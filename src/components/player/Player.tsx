@@ -47,6 +47,8 @@ export function Player({
   const [sourcesOpen, setSourcesOpen] = useState(false);
   const [sources, setSources] = useState<MediaSource[] | null>(null);
   const [sourcesNote, setSourcesNote] = useState<string | null>(null);
+  const [selectingSource, setSelectingSource] = useState(false);
+  const [selectSourceError, setSelectSourceError] = useState<string | null>(null);
   const [ended, setEnded] = useState(false);
 
   /* ---------- controls auto-hide ---------- */
@@ -233,7 +235,27 @@ export function Player({
     const v = videoRef.current;
     const pos = v?.currentTime ?? 0;
     const wasPlaying = v ? !v.paused : true;
-    setToken(s.token);
+    setSelectSourceError(null);
+    let playable = s;
+    if (s.kind === "bot-result") {
+      setSelectingSource(true);
+      try {
+        const res = await fetch("/api/telegram/select", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ token: s.token }),
+        });
+        const body = (await res.json().catch(() => ({}))) as { source?: MediaSource; error?: string };
+        if (!res.ok || !body.source) throw new Error(body.error ?? "The Telegram bot did not return a playable file.");
+        playable = body.source;
+      } catch (err) {
+        setSelectSourceError(err instanceof Error ? err.message : "Could not retrieve the selected Telegram file.");
+        return;
+      } finally {
+        setSelectingSource(false);
+      }
+    }
+    setToken(playable.token);
     setSourcesOpen(false);
     setBuffering(true);
     setError(null);
@@ -425,8 +447,10 @@ export function Player({
           <div className="fade-in w-full max-w-2xl rounded-xl border border-white/10 bg-[var(--nb-surface)] p-6">
             <h2 className="mb-1 text-xl font-black">Choose a source</h2>
             <p className="mb-5 text-xs text-white/50">
-              Streams come from your configured Telegram channels — use the D-pad, press Back to close
+              Choose a channel file or a result from your configured Telegram movie-search bot.
             </p>
+            {selectSourceError && <p role="alert" className="mb-3 rounded-lg bg-rose-400/10 p-3 text-xs text-rose-200">{selectSourceError}</p>}
+            {selectingSource && <div className="mb-3 flex items-center gap-3 rounded-lg bg-white/5 p-3 text-xs text-white/70" role="status"><div className="spinner" />Requesting the selected file from Telegram…</div>}
             <div className="no-scrollbar max-h-[50vh] space-y-2 overflow-y-auto pr-1">
               {(sources ?? []).map((s, i) => (
                 <Focusable
@@ -434,6 +458,7 @@ export function Player({
                   id={`src-${i}`}
                   autoFocus={i === 0}
                   onClick={() => void switchSource(s)}
+                  disabled={selectingSource}
                   className={`flex w-full items-center justify-between gap-4 rounded-lg border p-4 text-left ${
                     s.token === token
                       ? "border-[var(--nb-accent)] bg-[var(--nb-surface-2)]"
