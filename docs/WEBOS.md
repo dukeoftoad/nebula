@@ -24,9 +24,13 @@ icon later if you want it on the home screen.
 
 **Notes:**
 - The app is a normal web page — the browser's own Back/URL bar remain.
-- For webOS 22+ (Chromium 87+) everything Nebula uses is supported. On very
-  old sets (webOS 4.x/Chromium 53) the UI still renders (flexbox + custom
-  properties) but performance may vary — untested on such hardware.
+- Older UM-series TVs can run webOS 4.x with Chromium 53. Nebula's current
+  Tailwind 4 build is not compatible with that browser (Tailwind 4 requires
+  Chrome 111+). The app now uses Tailwind 3.4 and a legacy PostCSS build to
+  restore the base layout on older browsers. Some newer CSS features still
+  need device testing; use the actual TV for final validation.
+- LG's official web-engine table lists Chromium 53 for webOS TV 4.x:
+  https://webostv.developer.lge.com/develop/specifications/web-api-and-web-engine
 
 ## Option 2 — Hosted web app (home-screen icon, IPK)
 
