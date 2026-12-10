@@ -11,6 +11,7 @@ interface SettingsData {
   databaseConfigured: boolean;
   storage: "neon" | "supabase" | "postgres" | "file" | "readonly";
   channels: string[];
+  environmentChannels?: string[];
   canPersist: boolean;
 }
 
@@ -135,6 +136,12 @@ export default function SettingsPage() {
       setWorkingChannel(null);
     }
   }
+
+  const environmentChannels = data?.environmentChannels ?? [];
+  const isEnvironmentChannel = (channel: string) =>
+    environmentChannels.some((item) =>
+      item.replace(/^@/, "").toLowerCase() === channel.replace(/^@/, "").toLowerCase()
+    );
 
   const storageLabel: Record<SettingsData["storage"], string> = {
     neon: "Neon Postgres (synced)",
@@ -280,14 +287,20 @@ export default function SettingsPage() {
                   className="flex items-center justify-between gap-3 rounded-lg bg-white/5 px-4 py-3"
                 >
                   <span className="min-w-0 break-all font-semibold">@{channel.replace(/^@/, "")}</span>
-                  <Focusable
-                    id={"ch-rm-" + i}
-                    onClick={() => void mutate("remove", channel)}
-                    disabled={workingChannel !== null}
-                    className="shrink-0 rounded-md px-3 py-1 text-xs font-bold text-white/60 hover:bg-[var(--nb-accent)] hover:text-white disabled:opacity-50"
-                  >
-                    {workingChannel === "remove:" + channel ? "Removing…" : "Remove"}
-                  </Focusable>
+                  {data.canPersist && !isEnvironmentChannel(channel) ? (
+                    <Focusable
+                      id={"ch-rm-" + i}
+                      onClick={() => void mutate("remove", channel)}
+                      disabled={workingChannel !== null}
+                      className="shrink-0 rounded-md px-3 py-1 text-xs font-bold text-white/60 hover:bg-[var(--nb-accent)] hover:text-white disabled:opacity-50"
+                    >
+                      {workingChannel === "remove:" + channel ? "Removing…" : "Remove"}
+                    </Focusable>
+                  ) : (
+                    <span className="shrink-0 rounded-md bg-white/5 px-3 py-1 text-xs text-white/45">
+                      {isEnvironmentChannel(channel) ? "Environment" : "Read-only"}
+                    </span>
+                  )}
                 </li>
               ))}
             </ul>
@@ -304,12 +317,22 @@ export default function SettingsPage() {
               <Focusable
                 id="ch-add"
                 onClick={() => newChannel.trim() && void mutate("add", newChannel.trim())}
-                disabled={!newChannel.trim() || workingChannel !== null}
+                disabled={!data.canPersist || !newChannel.trim() || workingChannel !== null}
                 className="rounded-lg bg-[var(--nb-accent)] px-5 py-2.5 text-sm font-bold hover:brightness-110 disabled:opacity-50"
               >
                 {workingChannel?.startsWith("add:") ? "Adding…" : "Add"}
               </Focusable>
             </div>
+            {!data.canPersist && (
+              <p className="mt-3 rounded-lg border border-amber-300/20 bg-amber-300/5 p-3 text-xs leading-relaxed text-amber-100/80">
+                This deployment is read-only. You can still use the channels listed above, but edits cannot be saved here. Set TELEGRAM_CHANNELS in your deployment environment, or connect a database / writable self-hosted storage to manage channels in this page.
+              </p>
+            )}
+            {data.canPersist && environmentChannels.length > 0 && (
+              <p className="mt-3 text-xs leading-relaxed text-white/45">
+                Channels marked Environment are controlled by TELEGRAM_CHANNELS in your deployment settings and cannot be removed here.
+              </p>
+            )}
             {notice && (
               <p
                 role={notice.kind === "error" ? "alert" : "status"}
