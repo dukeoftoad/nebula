@@ -3,6 +3,7 @@
  * Search results are either actual documents or short-lived callback selections.
  */
 import crypto from "node:crypto";
+import bigInt from "big-integer";
 import { Api } from "teleproto";
 import type { MediaSource } from "@/lib/types";
 import { appSecret } from "@/lib/env";
@@ -219,33 +220,56 @@ function startLinksFromMessage(message: Api.Message): Array<{ link: BotStartLink
 
 function selectionsFromMessage(message: Api.Message, bot: string): MediaSource[] {
   const markup = (message as unknown as { replyMarkup?: { rows?: Array<{ buttons?: unknown[] }> } }).replyMarkup;
-  if (!markup?.rows) return [];
   const sources: MediaSource[] = [];
-  for (const row of markup.rows) {
+  const seen = new Set<string>();
+
+  const addStartSelection = (link: BotStartLink, label: string) => {
+    if (!hasVideoHint(label)) return;
+    const key = "start:" + link.bot.toLowerCase() + ":" + link.startParam + ":" + label.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    const parsed = parseFileName(label);
+    const sizeBytes = parseSize(label);
+    sources.push({
+      token: signSelection({
+        bot, messageId: message.id, action: "start",
+        startBot: link.bot, startParam: link.startParam, label, sizeBytes,
+      }),
+      label: parsed.title || label, quality: parsed.quality, codec: parsed.codec, sizeBytes,
+      channel: bot, kind: "bot-result", fileName: label,
+    });
+  };
+
+  for (const row of markup?.rows ?? []) {
     for (const rawButton of row.buttons ?? []) {
       const button = buttonAction(rawButton);
       if (!button) continue;
       const label = button.text;
       if (/send all|trending|searches|^\s*\d+\s*\/\s*\d+\s*$/i.test(label) || !hasVideoHint(label)) continue;
 
+      if (button.startLink) {
+        addStartSelection(button.startLink, label);
+        continue;
+      }
+
+      const callbackKey = "callback:" + message.id + ":" + encode(button.data ?? Buffer.alloc(0));
+      if (seen.has(callbackKey)) continue;
+      seen.add(callbackKey);
       const parsed = parseFileName(label);
       const sizeBytes = parseSize(label);
-      const selection: Omit<BotSelection, "v" | "exp"> = button.startLink
-        ? {
-            bot, messageId: message.id, action: "start",
-            startBot: button.startLink.bot, startParam: button.startLink.startParam, label, sizeBytes,
-          }
-        : {
-            bot, messageId: message.id, action: "callback",
-            data: encode(button.data ?? Buffer.alloc(0)), label, sizeBytes,
-          };
       sources.push({
-        token: signSelection(selection),
+        token: signSelection({
+          bot, messageId: message.id, action: "callback",
+          data: encode(button.data ?? Buffer.alloc(0)), label, sizeBytes,
+        }),
         label: parsed.title || label, quality: parsed.quality, codec: parsed.codec, sizeBytes,
         channel: bot, kind: "bot-result", fileName: label,
       });
     }
   }
+
+  // Some bots put the file's t.me start link in the message text rather than a button.
+  for (const item of startLinksFromMessage(message)) addStartSelection(item.link, item.label);
   return sources;
 }
 async function recentIncoming(
