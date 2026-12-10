@@ -463,8 +463,9 @@
       return;
     }
     try {
-      if (typeof v.fastSeek === "function") v.fastSeek(target);
-      else v.currentTime = target;
+      /* currentTime gives precise 10-second steps and is supported by legacy Chromium 53. */
+      try { v.currentTime = target; }
+      catch (seekError) { if (typeof v.fastSeek === "function") v.fastSeek(target); else throw seekError; }
       state.current = target;
       state.resumeAt = target;
       state.error = "";
