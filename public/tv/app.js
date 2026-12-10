@@ -6,6 +6,7 @@
   var state = {
     view: "home", catalog: null, movie: null, movieId: 0, sources: null,
     sourcesNote: "", modal: "", token: "", title: "", playing: false,
+    pickerPosition: 0, genreId: 0,
     controlsVisible: true, buffering: true, current: 0, duration: 0,
     resumeAt: 0, lastSave: 0, ended: false, error: "", searchQuery: "",
     loading: false, pinError: "", pinRequired: false
@@ -161,6 +162,21 @@
     var input = document.getElementById("tv-search-input");
     if (input) input.focus();
   }
+  function openGenre(id) {
+    state.view = "search"; state.genreId = id;
+    root.innerHTML = header("search") + '<div class="section-heading">Browse by genre</div><div id="tv-search-results"><div class="empty-state">Loading titles…</div></div>';
+    request("GET", "/api/catalog/genre/" + encodeURIComponent(String(id)) + "?page=1", null, function (status, data) {
+      if (state.view !== "search" || state.genreId !== id) return;
+      var items = data.items || [], html = '<div class="grid">', i;
+      for (i = 0; i < items.length; i += 1) html += movieCard(items[i]);
+      html += '</div>';
+      if (status !== 200 || !items.length) html = '<div class="empty-state">' + esc(data.error || "No titles found in this genre.") + '</div>';
+      var box = document.getElementById("tv-search-results");
+      if (box) box.innerHTML = html;
+      focusFirst();
+    });
+  }
+
   function doSearch(query) {
     state.searchQuery = query;
     var box = document.getElementById("tv-search-results");
@@ -203,6 +219,13 @@
   }
   function openSources() {
     if (!state.movie) return;
+    state.pickerPosition = state.view === "player" && currentVideo ? currentVideo.currentTime : 0;
+    if (state.view !== "player") {
+      try {
+        var resumeItem = JSON.parse(localStorage.getItem("nebula-tv-resume-" + state.movie.id) || "null");
+        if (resumeItem && resumeItem.position > 20) state.pickerPosition = resumeItem.position;
+      } catch (e) {}
+    }
     state.modal = "sources"; state.sources = null; state.sourcesNote = "";
     renderModal();
     request("GET", "/api/sources?movieId=" + encodeURIComponent(String(state.movie.id)) +
@@ -289,6 +312,8 @@
       showBuffer(false); showPrompt(false);
       text("tv-player-status", "Now playing");
       updatePlayButton();
+      var playControl = document.querySelector('[data-action="toggle-play"]');
+      if (playControl && document.activeElement && document.activeElement.id === "") playControl.focus();
     });
     v.addEventListener("pause", function () { state.playing = false; updatePlayButton(); });
     v.addEventListener("waiting", function () { state.buffering = true; showBuffer(true); });
@@ -504,8 +529,8 @@
     else if (action === "open-movie") openMovie(id);
     else if (action === "find-sources") openSources();
     else if (action === "close-modal") { state.modal = ""; var modal = document.getElementById("tv-modal"); if (modal) modal.parentNode.removeChild(modal); focusFirst(); }
-    else if (action === "select-source") { if (state.loading) return; var sourceIndex = Number(el.getAttribute("data-index")); chooseSource(state.sources && state.sources[sourceIndex], 0); }
-    else if (action === "genre") { state.view = "search"; state.searchQuery = ""; renderSearch(); doSearch(""); }
+    else if (action === "select-source") { if (state.loading) return; var sourceIndex = Number(el.getAttribute("data-index")); chooseSource(state.sources && state.sources[sourceIndex], state.pickerPosition); }
+    else if (action === "genre") openGenre(Number(id));
     else if (action === "submit-pin") submitPin();
     else if (action === "retry") loadCatalog();
     else if (action === "resume-play") {
