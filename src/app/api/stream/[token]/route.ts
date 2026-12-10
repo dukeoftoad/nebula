@@ -159,18 +159,20 @@ export async function GET(
       const ratio = Math.min(0.995, Math.max(0, targetSec / durSec));
       const approx = hdrEnd + Math.floor(ratio * Math.max(0, source.total - hdrEnd));
       const scanStart = alignDown4096(Math.max(hdrEnd, Math.min(source.total - 65536, approx)));
-      const scanLimit = Math.min(524288, source.total - scanStart);
+      const scanLimit = Math.min(4 * 1024 * 1024, source.total - scanStart);
       const scanChunks: Buffer[] = [];
+      let cluster: { offset: number; timeSec: number } | null = null;
       for await (const c of client.iterDownload(source.message!, {
         offset: bigInt(scanStart),
         limit: scanLimit,
-        requestSize: Math.min(524288, streamPartBytes()),
+        requestSize: streamPartBytes(),
         signal: req.signal,
       })) {
         scanChunks.push(Buffer.from(c));
+        const combined = Buffer.concat(scanChunks);
+        cluster = findMkvClusterInChunk(combined, scanStart);
+        if (cluster) break;
       }
-      const scanBuf = Buffer.concat(scanChunks);
-      const cluster = findMkvClusterInChunk(scanBuf, scanStart);
       if (!cluster) {
         return json({ error: "Could not find a keyframe cluster near that time." }, { status: 422 });
       }

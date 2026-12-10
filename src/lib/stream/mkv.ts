@@ -51,8 +51,8 @@ function parseClusterTimecode(buf: Buffer, clusterOffset: number): number | null
   const sizeVint = readVint(buf, clusterOffset + 4);
   if (!sizeVint) return null;
   const bodyStart = clusterOffset + 4 + sizeVint.length;
-  // Timecode element (0xE7) is normally the very first child of a Cluster.
-  const scanEnd = Math.min(buf.length - 3, bodyStart + 32);
+  // Timecode element (0xE7) is normally within the first few children of a Cluster.
+  const scanEnd = Math.min(buf.length - 3, bodyStart + 48);
   for (let p = bodyStart; p < scanEnd; p += 1) {
     if (buf[p] === 0xe7) {
       const tcLen = readVint(buf, p + 1);
