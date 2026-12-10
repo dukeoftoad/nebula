@@ -22,7 +22,13 @@ export function telegramSearchBotEnv(): string | null {
   const bot = process.env.TELEGRAM_SEARCH_BOT?.trim().replace(/^@/, "") ?? "";
   return bot || null;
 }
-export function databaseUrl(): string | null { return process.env.DATABASE_URL?.trim() || process.env.POSTGRES_URL?.trim() || null; }
+export function databaseUrl(): string | null {
+  return process.env.DATABASE_URL?.trim()
+    || process.env.POSTGRES_URL?.trim()
+    || process.env.MOV_DATABASE_URL?.trim()
+    || process.env.MOV_POSTGRES_URL?.trim()
+    || null;
+}
 export function isDatabaseConfigured(): boolean { return databaseUrl() !== null; }
 export function telegramRawChannels(): string[] {
   return (process.env.TELEGRAM_CHANNELS ?? "").split(",").map((c) => c.trim()).filter(Boolean);
