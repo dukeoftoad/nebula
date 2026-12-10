@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { Row } from "@/components/tv/Row";
 import { Hero } from "@/components/tv/Hero";
 import { ResumeCard } from "@/components/tv/MovieCard";
@@ -11,6 +11,7 @@ import { listResume, syncResumeFromServer } from "@/lib/resume";
 
 /** Client shell of the home page: hero + continue watching + rows. */
 export function HomeContent({ data }: { data: HomeData }) {
+  const router = useRouter();
   const [resume, setResume] = useState<ResumeEntry[]>([]);
 
   useEffect(() => {
@@ -67,14 +68,14 @@ export function HomeContent({ data }: { data: HomeData }) {
           <h2 className="mb-3 text-lg font-bold text-white/95 md:text-xl">Browse by Genre</h2>
           <div className="flex flex-wrap gap-3">
             {data.genres.map((g, i) => (
-              <Link key={g.id} href={`/genre/${g.id}?name=${encodeURIComponent(g.name)}`}>
-                <Focusable
-                  id={`genre-${i}`}
-                  className="rounded-md bg-white/10 px-5 py-2 text-sm font-bold text-white/85 hover:bg-[var(--nb-accent)]"
-                >
-                  {g.name}
-                </Focusable>
-              </Link>
+              <Focusable
+                key={g.id}
+                id={`genre-${i}`}
+                onClick={() => router.push(`/genre/${g.id}?name=${encodeURIComponent(g.name)}`)}
+                className="rounded-md bg-white/10 px-5 py-2 text-sm font-bold text-white/85 hover:bg-[var(--nb-accent)]"
+              >
+                {g.name}
+              </Focusable>
             ))}
           </div>
         </section>
