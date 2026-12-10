@@ -26,6 +26,9 @@
     buffering: true,
     current: 0,
     duration: 0,
+    totalDuration: 0,
+    seekOffset: 0,
+    mkvHeaderEnd: 0,
     bufferedEnd: 0,
     resumeAt: 0,
     lastSave: 0,
@@ -44,6 +47,8 @@
   var clockTimer = null;
   var osdTimer = null;
   var suggestTimer = null;
+  var mkvSeekTimer = null;
+  var mkvSeekSeq = 0;
   var searchSeq = 0;
   var suggestSeq = 0;
   var currentVideo = null;
@@ -153,8 +158,8 @@
       title: state.title,
       poster: (m && m.poster) || existing.poster || null,
       backdrop: (m && m.backdrop) || existing.backdrop || null,
-      position: currentVideo.currentTime,
-      duration: currentVideo.duration,
+      position: state.seekOffset + (currentVideo.currentTime || 0),
+      duration: state.totalDuration || currentVideo.duration,
       updatedAt: new Date().getTime()
     };
     safeSet("nebula-tv-resume-" + state.movieId, entry);
@@ -643,9 +648,13 @@
       var i, s;
       for (i = 0; i < list.length; i += 1) {
         s = list[i];
+        var fname = String(s.fileName || s.label || "");
+        var isMkv = /\.mkv$/i.test(fname);
+        var isMp4 = /\.(mp4|m4v)$/i.test(fname);
+        var compat = isMp4 ? " · TV Ready" : (isMkv ? " · MKV (seek limited)" : "");
         html += '<button type="button" class="source-item" data-action="select-source" data-index="' + i + '">' +
-          '<div class="source-name">' + esc(s.quality || "Video") + (s.codec ? " · " + esc(s.codec) : "") + '</div>' +
-          '<div class="source-meta">' + esc(s.fileName || s.label || "Telegram file") + ' &nbsp; · &nbsp; ' + esc(bytes(s.sizeBytes)) +
+          '<div class="source-name">' + esc(s.quality || "Video") + (s.codec ? " · " + esc(s.codec) : "") + esc(compat) + '</div>' +
+          '<div class="source-meta">' + esc(fname || "Telegram file") + ' &nbsp; · &nbsp; ' + esc(bytes(s.sizeBytes)) +
           (s.channel ? ' &nbsp; · &nbsp; @' + esc(s.channel) : "") + '</div></button>';
       }
     }
@@ -688,6 +697,8 @@
     if (progressTimer) { clearInterval(progressTimer); progressTimer = null; }
     if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; }
     if (osdTimer) { clearTimeout(osdTimer); osdTimer = null; }
+    if (mkvSeekTimer) { clearTimeout(mkvSeekTimer); mkvSeekTimer = null; }
+    mkvSeekSeq += 1;
     if (tvAudioChain && tvAudioChain.ctx) {
       try { tvAudioChain.ctx.close(); } catch (e) {}
       tvAudioChain = null;
@@ -738,6 +749,9 @@
     state.view = "player";
     state.current = 0;
     state.duration = 0;
+    state.totalDuration = 0;
+    state.seekOffset = 0;
+    state.mkvHeaderEnd = 0;
     state.bufferedEnd = 0;
     state.resumeAt = Number(position) || 0;
     state.error = "";
@@ -804,10 +818,25 @@
     var v = currentVideo;
     if (!v) return;
     v.addEventListener("loadedmetadata", function () {
-      state.duration = v.duration || 0;
+      if (!state.totalDuration && isFinite(v.duration) && v.duration > 0) {
+        state.totalDuration = v.duration;
+      }
+      state.duration = state.totalDuration || v.duration || 0;
       if (state.resumeAt > 20 && state.duration > state.resumeAt + 10) {
+        if (v.seekable && v.seekable.length === 0 && !state.seekOffset) {
+          var targetResume = state.resumeAt;
+          state.resumeAt = 0;
+          seekMkvTo(targetResume);
+          return;
+        }
         try { v.currentTime = state.resumeAt; } catch (e) {}
       }
+      updateTime();
+    });
+    v.addEventListener("seeked", function () {
+      state.current = state.seekOffset + (v.currentTime || 0);
+      state.buffering = false;
+      showBuffer(false);
       updateTime();
     });
     v.addEventListener("playing", function () {
@@ -832,8 +861,9 @@
       } catch (e) {}
     });
     v.addEventListener("timeupdate", function () {
-      state.current = v.currentTime || 0;
-      state.duration = v.duration || state.duration;
+      state.current = state.seekOffset + (v.currentTime || 0);
+      if (!state.totalDuration && isFinite(v.duration) && v.duration > 0) state.totalDuration = v.duration;
+      state.duration = state.totalDuration || v.duration || state.duration;
       updateTime();
       if (new Date().getTime() - state.lastSave > 5000) saveResume();
     });
@@ -951,15 +981,69 @@
         var active = document.activeElement;
         if (active && active.blur) active.blur();
       }
-    }, 5500);
+    }, 8000);
   }
+  function seekMkvTo(targetSec) {
+    if (!currentVideo || state.view !== "player") return;
+    var dur = state.totalDuration || state.duration || 0;
+    if (!dur) {
+      text("tv-player-status", "Wait for video metadata before seeking.");
+      return;
+    }
+    var seq = ++mkvSeekSeq;
+    showBuffer(true);
+    text("tv-player-status", "Seeking to " + clock(targetSec) + "…");
+    showOsd("Seeking · " + clock(targetSec));
+    var qs = "?probe=1&t=" + Math.floor(targetSec) + "&dur=" + Math.floor(dur) +
+      (state.mkvHeaderEnd ? "&hdrEnd=" + encodeURIComponent(String(state.mkvHeaderEnd)) : "");
+    request("GET", "/api/stream/" + encodeURIComponent(state.token) + qs, null, function (status, data) {
+      if (seq !== mkvSeekSeq || !currentVideo || state.view !== "player") return;
+      if (status !== 200 || !data || typeof data.fromByte !== "number") {
+        showBuffer(false);
+        text("tv-player-status", (data && data.error) || "Could not seek in this MKV file.");
+        showOsd("Seek failed");
+        return;
+      }
+      state.mkvHeaderEnd = data.hdrEnd || state.mkvHeaderEnd;
+      state.seekOffset = Number(data.actualTime) || 0;
+      state.current = state.seekOffset;
+      state.resumeAt = 0;
+      state.bufferedEnd = 0;
+      state.error = "";
+      updateTime();
+      var nextUrl = API + "/api/stream/" + encodeURIComponent(state.token) +
+        (state.seekOffset > 1 ? ("?hdrEnd=" + encodeURIComponent(String(state.mkvHeaderEnd)) + "&fromByte=" + encodeURIComponent(String(data.fromByte))) : "");
+      try {
+        currentVideo.pause();
+        currentVideo.src = nextUrl;
+        currentVideo.load();
+        var p = currentVideo.play();
+        if (p && p.catch) p.catch(function () {});
+        showOsd("▶  " + clock(state.seekOffset));
+      } catch (e) {
+        showBuffer(false);
+      }
+    });
+  }
+
   function seek(delta) {
     var v = currentVideo, target, range, i, found = false;
     if (!v) return;
+    if (v.seekable && v.seekable.length === 0 && v.readyState >= 1) {
+      var dur = state.totalDuration || state.duration || 0;
+      var mkvTarget = Math.max(0, Math.min(dur > 5 ? dur - 2 : 999999, state.current + delta));
+      state.current = mkvTarget;
+      updateTime();
+      var lbl = (delta < 0 ? "−" : "+") + Math.abs(delta) + "s · " + clock(mkvTarget);
+      text("tv-player-status", lbl);
+      showOsd(lbl);
+      if (mkvSeekTimer) clearTimeout(mkvSeekTimer);
+      mkvSeekTimer = setTimeout(function () { seekMkvTo(mkvTarget); }, 450);
+      showControls();
+      return;
+    }
     target = Math.max(0, (isFinite(v.currentTime) ? v.currentTime : state.current) + delta);
-    if (isFinite(v.duration) && v.duration > 0) {
-      target = Math.min(Math.max(0, v.duration - 0.25), target);
-    } else if (v.seekable && v.seekable.length) {
+    if (v.seekable && v.seekable.length) {
       for (i = 0; i < v.seekable.length; i += 1) {
         range = v.seekable;
         if (target >= range.start(i) - 0.5 && target <= range.end(i)) {
@@ -972,6 +1056,8 @@
         range = v.seekable;
         target = delta < 0 ? range.start(0) : range.end(range.length - 1) - 0.25;
       }
+    } else if (isFinite(v.duration) && v.duration > 0) {
+      target = Math.min(Math.max(0, v.duration - 0.25), target);
     } else {
       text("tv-player-status", "Seeking is not available for this stream yet.");
       showControls();
@@ -979,18 +1065,16 @@
     }
     try {
       /* currentTime gives precise steps and is supported by legacy Chromium 53. */
-      try { v.currentTime = target; }
-      catch (seekError) { if (typeof v.fastSeek === "function") v.fastSeek(target); else throw seekError; }
-      state.current = target;
-      state.resumeAt = target;
+      v.currentTime = target;
+      state.current = isFinite(v.currentTime) ? v.currentTime : target;
+      state.resumeAt = state.current;
       state.error = "";
       updateTime();
       var dirLabel = (delta < 0 ? "−" : "+") + Math.abs(delta) + "s";
-      text("tv-player-status", dirLabel + " · " + clock(target));
-      showOsd(dirLabel + "  ·  " + clock(target));
+      text("tv-player-status", dirLabel + " · " + clock(state.current));
+      showOsd(dirLabel + "  ·  " + clock(state.current));
     } catch (e) {
-      try { v.currentTime = target; }
-      catch (ignored) { text("tv-player-status", "This stream does not support seeking at the moment."); }
+      text("tv-player-status", "This stream does not support seeking at the moment.");
     }
     showControls();
   }
@@ -1307,14 +1391,21 @@
     else if (action === "seek-back-30") seek(-30);
     else if (action === "seek-forward-30") seek(30);
     else if (action === "seek-bar") {
-      if (currentVideo && isFinite(currentVideo.duration) && currentVideo.duration > 0) {
+      if (currentVideo && (state.totalDuration > 0 || (isFinite(currentVideo.duration) && currentVideo.duration > 0))) {
         var rect = el.getBoundingClientRect();
         var ratio = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
-        var target = ratio * currentVideo.duration;
-        currentVideo.currentTime = target;
-        state.current = target;
-        updateTime();
-        showOsd(clock(target));
+        var totalDur = state.totalDuration || currentVideo.duration;
+        var target = ratio * totalDur;
+        if (currentVideo.seekable && currentVideo.seekable.length === 0 && currentVideo.readyState >= 1) {
+          state.current = target;
+          updateTime();
+          seekMkvTo(target);
+        } else {
+          currentVideo.currentTime = target;
+          state.current = target;
+          updateTime();
+          showOsd(clock(target));
+        }
         showControls();
       }
     }

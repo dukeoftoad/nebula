@@ -98,6 +98,12 @@ export async function GET(req: Request) {
     seen.add(key);
     return true;
   });
+  // Prioritize MP4/M4V sources first (native seek + AAC audio on LG webOS 4.x TVs).
+  uniqueSources.sort((a, b) => {
+    const aMp4 = /\.(mp4|m4v)(\?|$)/i.test(a.fileName) ? 1 : 0;
+    const bMp4 = /\.(mp4|m4v)(\?|$)/i.test(b.fileName) ? 1 : 0;
+    return bMp4 - aMp4;
+  });
   const uniqueErrors = Array.from(new Set(errors));
   const note = uniqueSources.length
     ? uniqueErrors.length ? "Some Telegram sources could not be searched: " + uniqueErrors.slice(0, 2).join("; ") : undefined

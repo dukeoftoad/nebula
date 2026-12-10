@@ -35,8 +35,8 @@ export function telegramRawChannels(): string[] {
 }
 export function tmdbLanguage(): string { return process.env.TMDB_LANGUAGE?.trim() || "en-US"; }
 export function streamChunkBytes(): number {
-  const mb = Number(process.env.STREAM_CHUNK_MB ?? "24");
-  const clamped = Number.isFinite(mb) ? Math.min(128, Math.max(1, mb)) : 24;
+  const mb = Number(process.env.STREAM_CHUNK_MB ?? "12");
+  const clamped = Number.isFinite(mb) ? Math.min(128, Math.max(1, mb)) : 12;
   return Math.floor(clamped * 1024 * 1024);
 }
 export function streamPartBytes(): number {

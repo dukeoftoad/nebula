@@ -23,6 +23,7 @@ import { json, guard } from "@/lib/api";
 import { verifyToken } from "@/lib/stream/tokens";
 import { planRange, alignDown4096 } from "@/lib/stream/range";
 import { iteratorToStream } from "@/lib/stream/pipe";
+import { findMkvClusterInChunk, findMkvHeaderEnd, patchSegmentSizeUnknown } from "@/lib/stream/mkv";
 import { resolveSource, SourceUnavailableError } from "@/lib/telegram/resolve";
 import {
   formatTelegramError,
@@ -120,28 +121,88 @@ export async function GET(
   }
 
   /* ---------------- TELEGRAM (MTProto) ---------------- */
+  const url = new URL(req.url);
+
+  // 1) MKV Cluster-seek probe: returns { hdrEnd, fromByte, actualTime } for ?probe=1&t=...&dur=...
+  if (url.searchParams.get("probe") === "1") {
+    const targetSec = Math.max(0, Number(url.searchParams.get("t") ?? "0") || 0);
+    const durSec = Math.max(1, Number(url.searchParams.get("dur") ?? "1") || 1);
+    let hdrEnd = Number(url.searchParams.get("hdrEnd") ?? "0") || 0;
+
+    try {
+      const client = await getTelegramClient();
+      if (hdrEnd <= 0 || hdrEnd >= source.total) {
+        const hdrChunks: Buffer[] = [];
+        const hdrLimit = Math.min(131072, source.total);
+        for await (const c of client.iterDownload(source.message!, {
+          offset: bigInt(0),
+          limit: hdrLimit,
+          requestSize: Math.min(131072, streamPartBytes()),
+          signal: req.signal,
+        })) {
+          hdrChunks.push(Buffer.from(c));
+        }
+        const hdrBuf = Buffer.concat(hdrChunks);
+        const foundEnd = findMkvHeaderEnd(hdrBuf);
+        if (!foundEnd) {
+          return json({ error: "Could not locate MKV header boundary." }, { status: 422 });
+        }
+        hdrEnd = foundEnd;
+      }
+
+      if (targetSec <= 1) {
+        return json({ hdrEnd, fromByte: hdrEnd, actualTime: 0 });
+      }
+
+      const ratio = Math.min(0.995, Math.max(0, targetSec / durSec));
+      const approx = hdrEnd + Math.floor(ratio * Math.max(0, source.total - hdrEnd));
+      const scanStart = alignDown4096(Math.max(hdrEnd, Math.min(source.total - 65536, approx)));
+      const scanLimit = Math.min(524288, source.total - scanStart);
+      const scanChunks: Buffer[] = [];
+      for await (const c of client.iterDownload(source.message!, {
+        offset: bigInt(scanStart),
+        limit: scanLimit,
+        requestSize: Math.min(524288, streamPartBytes()),
+        signal: req.signal,
+      })) {
+        scanChunks.push(Buffer.from(c));
+      }
+      const scanBuf = Buffer.concat(scanChunks);
+      const cluster = findMkvClusterInChunk(scanBuf, scanStart);
+      if (!cluster) {
+        return json({ error: "Could not find a keyframe cluster near that time." }, { status: 422 });
+      }
+      return json({ hdrEnd, fromByte: cluster.offset, actualTime: cluster.timeSec });
+    } catch (err) {
+      if (isSessionInvalidatedError(err)) await resetTelegramClient();
+      return json({ error: formatTelegramError(err) }, { status: 502 });
+    }
+  }
+
+  // 2) Virtual spliced MKV stream: ?hdrEnd=<n>&fromByte=<m>
+  const hdrEndParam = Number(url.searchParams.get("hdrEnd") ?? "0") || 0;
+  const fromByteParam = Number(url.searchParams.get("fromByte") ?? "0") || 0;
+  const isSpliced =
+    hdrEndParam > 0 &&
+    fromByteParam >= hdrEndParam &&
+    fromByteParam < source.total;
+
+  const virtualTotal = isSpliced ? hdrEndParam + (source.total - fromByteParam) : source.total;
   const maxChunk = streamChunkBytes();
-  const planned = planRange(req.headers.get("range"), source.total, maxChunk);
+  const planned = planRange(req.headers.get("range"), virtualTotal, maxChunk);
 
   if (planned.status === 416) {
     return new Response(null, {
       status: 416,
       headers: {
-        ...baseHeaders(source.total, source.mime),
-        "Content-Range": `bytes */${source.total}`,
+        ...baseHeaders(virtualTotal, source.mime),
+        "Content-Range": `bytes */${virtualTotal}`,
       },
     });
   }
 
-  // Telegram offsets must be 4096-aligned: align down for MTProto, then skip
-  // the extra leading bytes in iteratorToStream so the HTTP Content-Range
-  // matches the exact byte range the browser requested.
-  const alignedStart = planned.status === 206 ? alignDown4096(planned.start) : planned.start;
-  const skipBytes = planned.start - alignedStart;
-  const downloadLimit = planned.contentLength + skipBytes;
-
   const headers: Record<string, string> = {
-    ...baseHeaders(source.total, source.mime),
+    ...baseHeaders(virtualTotal, source.mime),
     "Content-Length": String(planned.contentLength),
   };
   if (planned.contentRange) headers["Content-Range"] = planned.contentRange;
@@ -149,6 +210,83 @@ export async function GET(
   if (req.method === "HEAD") {
     return new Response(null, { status: planned.status, headers });
   }
+
+  if (isSpliced) {
+    try {
+      const client = await getTelegramClient();
+      const vStart = planned.start;
+      const vEnd = planned.end;
+
+      const stream = new ReadableStream<Uint8Array>({
+        async start(controller) {
+          try {
+            // Part A: MKV Header [vStart .. min(vEnd, hdrEndParam - 1)]
+            if (vStart < hdrEndParam) {
+              const hdrEndByte = Math.min(vEnd, hdrEndParam - 1);
+              const hdrAligned = alignDown4096(vStart);
+              const hdrSkip = vStart - hdrAligned;
+              const hdrNeed = hdrEndByte - vStart + 1;
+              const hdrChunks: Buffer[] = [];
+              for await (const c of client.iterDownload(source.message!, {
+                offset: bigInt(hdrAligned),
+                limit: hdrNeed + hdrSkip,
+                requestSize: streamPartBytes(),
+                signal: req.signal,
+              })) {
+                hdrChunks.push(Buffer.from(c));
+              }
+              let hdrSlice = Buffer.concat(hdrChunks).subarray(hdrSkip, hdrSkip + hdrNeed);
+              if (vStart === 0) hdrSlice = patchSegmentSizeUnknown(hdrSlice);
+              controller.enqueue(hdrSlice);
+            }
+
+            // Part B: Cluster Body [max(vStart, hdrEndParam) .. vEnd] -> [fromByteParam + ... ]
+            if (vEnd >= hdrEndParam) {
+              const bodyVStart = Math.max(vStart, hdrEndParam);
+              const realStart = fromByteParam + (bodyVStart - hdrEndParam);
+              const bodyNeed = vEnd - bodyVStart + 1;
+              const realAligned = alignDown4096(realStart);
+              let toSkip = realStart - realAligned;
+              let served = 0;
+
+              for await (const c of client.iterDownload(source.message!, {
+                offset: bigInt(realAligned),
+                limit: bodyNeed + toSkip,
+                requestSize: streamPartBytes(),
+                signal: req.signal,
+              })) {
+                if (req.signal.aborted || served >= bodyNeed) break;
+                let chunk: Uint8Array = c as Buffer;
+                if (toSkip > 0) {
+                  if (chunk.length <= toSkip) { toSkip -= chunk.length; continue; }
+                  chunk = chunk.subarray(toSkip);
+                  toSkip = 0;
+                }
+                const rem = bodyNeed - served;
+                if (chunk.length > rem) chunk = chunk.subarray(0, rem);
+                controller.enqueue(chunk);
+                served += chunk.length;
+              }
+            }
+            controller.close();
+          } catch (err) {
+            if (isSessionInvalidatedError(err)) await resetTelegramClient();
+            controller.error(err);
+          }
+        },
+      });
+
+      return new Response(stream, { status: planned.status, headers });
+    } catch (err) {
+      if (isSessionInvalidatedError(err)) await resetTelegramClient();
+      return json({ error: formatTelegramError(err) }, { status: 502 });
+    }
+  }
+
+  // 3) Standard contiguous Telegram stream
+  const alignedStart = planned.status === 206 ? alignDown4096(planned.start) : planned.start;
+  const skipBytes = planned.start - alignedStart;
+  const downloadLimit = planned.contentLength + skipBytes;
 
   try {
     const client = await getTelegramClient();
