@@ -32,8 +32,18 @@ export function iteratorToStream(
           const remaining = opts.capBytes - served;
           const res = await iter.next();
           if (res.done || !res.value || res.value.length === 0) {
-            controller.close();
             done = true;
+            if (opts.signal?.aborted) {
+              controller.close();
+              return;
+            }
+            if (served < opts.capBytes) {
+              controller.error(
+                new Error(`Upstream stream ended early (${served}/${opts.capBytes} bytes)`)
+              );
+              return;
+            }
+            controller.close();
             return;
           }
           let chunk: Uint8Array = res.value;
