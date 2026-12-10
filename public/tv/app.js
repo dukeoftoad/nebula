@@ -4,15 +4,47 @@
   var API = (window.NEBULA_API_BASE || window.location.origin).replace(/\/$/, "");
   var root;
   var state = {
-    view: "home", catalog: null, movie: null, movieId: 0, sources: null,
-    sourcesNote: "", modal: "", token: "", title: "", playing: false,
-    pickerPosition: 0, genreId: 0, speed: 1, retrySource: null, retryPosition: 0,
-    controlsVisible: true, buffering: true, current: 0, duration: 0,
-    resumeAt: 0, lastSave: 0, ended: false, error: "", searchQuery: "",
-    loading: false, pinError: "", pinRequired: false
+    view: "home",
+    catalog: null,
+    movie: null,
+    movieId: 0,
+    sources: null,
+    sourceMeta: null,
+    sourcesNote: "",
+    modal: "",
+    token: "",
+    title: "",
+    playing: false,
+    pickerPosition: 0,
+    genreId: 0,
+    genreName: "",
+    speed: 1,
+    retrySource: null,
+    retryPosition: 0,
+    controlsVisible: true,
+    buffering: true,
+    current: 0,
+    duration: 0,
+    bufferedEnd: 0,
+    resumeAt: 0,
+    lastSave: 0,
+    ended: false,
+    error: "",
+    searchQuery: "",
+    searchResults: null,
+    searchError: "",
+    suggestions: [],
+    loading: false,
+    pinError: "",
+    pinRequired: false
   };
   var hideTimer = null;
   var progressTimer = null;
+  var clockTimer = null;
+  var osdTimer = null;
+  var suggestTimer = null;
+  var searchSeq = 0;
+  var suggestSeq = 0;
   var currentVideo = null;
   var lastBackAt = 0;
 
@@ -40,6 +72,21 @@
     xhr.send(body === null || body === undefined ? null : JSON.stringify(body));
   }
 
+  function safeGet(key, fallback) {
+    try {
+      var raw = localStorage.getItem(key);
+      return raw ? JSON.parse(raw) : fallback;
+    } catch (e) {
+      return fallback;
+    }
+  }
+  function safeSet(key, val) {
+    try { localStorage.setItem(key, JSON.stringify(val)); } catch (e) {}
+  }
+  function safeDel(key) {
+    try { localStorage.removeItem(key); } catch (e) {}
+  }
+
   function esc(value) {
     return String(value === null || value === undefined ? "" : value)
       .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
@@ -47,13 +94,27 @@
   }
   function imageUrl(value) {
     var v = String(value || "");
-    return /^https:\/\//i.test(v) ? esc(v) : "";
+    return /^https:\/\//i.test(v) || v.indexOf("/demo/") === 0 ? esc(v) : "";
   }
   function clock(value) {
     var n = Math.max(0, Math.floor(Number(value) || 0));
     var h = Math.floor(n / 3600), m = Math.floor((n % 3600) / 60), s = n % 60;
     if (h) return h + ":" + (m < 10 ? "0" : "") + m + ":" + (s < 10 ? "0" : "") + s;
     return m + ":" + (s < 10 ? "0" : "") + s;
+  }
+  function formatRuntime(mins) {
+    var m = Number(mins) || 0;
+    if (!m) return "";
+    var h = Math.floor(m / 60), r = m % 60;
+    return h ? (h + "h " + (r ? r + "m" : "")) : (r + "m");
+  }
+  function formatWallTime(date) {
+    var h = date.getHours();
+    var m = date.getMinutes();
+    var ampm = h >= 12 ? "PM" : "AM";
+    var hh = h % 12;
+    if (hh === 0) hh = 12;
+    return hh + ":" + (m < 10 ? "0" : "") + m + " " + ampm;
   }
   function bytes(value) {
     var n = Number(value) || 0;
@@ -63,67 +124,167 @@
     return n + " B";
   }
   function rating(movie) {
-    if (movie.rating === null || movie.rating === undefined) return "";
+    if (!movie || movie.rating === null || movie.rating === undefined) return "";
     return '<span class="rating">★ ' + esc(Number(movie.rating).toFixed(1)) + '</span>';
+  }
+
+  /* ── Resume & Sync ── */
+  function getResumeItem(id) {
+    return safeGet("nebula-tv-resume-" + id, null);
   }
   function getResumeList() {
     var list = [];
-    try {
-      var ids = JSON.parse(localStorage.getItem("nebula-tv-resume-index") || "[]");
-      var i, item;
-      for (i = 0; i < ids.length; i += 1) {
-        item = JSON.parse(localStorage.getItem("nebula-tv-resume-" + ids[i]) || "null");
-        if (item && item.duration > 30 && item.position / item.duration < 0.97) list.push(item);
-      }
-    } catch (e) {}
+    var ids = safeGet("nebula-tv-resume-index", []);
+    var i, item;
+    for (i = 0; i < ids.length; i += 1) {
+      item = safeGet("nebula-tv-resume-" + ids[i], null);
+      if (item && item.duration > 30 && item.position / item.duration < 0.97) list.push(item);
+    }
     return list;
   }
   function saveResume() {
     if (!currentVideo || !currentVideo.duration || !isFinite(currentVideo.duration)) return;
+    var m = state.movie;
+    var existing = getResumeItem(state.movieId) || {};
     var entry = {
-      movieId: state.movieId, title: state.title,
-      position: currentVideo.currentTime, duration: currentVideo.duration,
+      movieId: state.movieId,
+      title: state.title,
+      poster: (m && m.poster) || existing.poster || null,
+      backdrop: (m && m.backdrop) || existing.backdrop || null,
+      position: currentVideo.currentTime,
+      duration: currentVideo.duration,
       updatedAt: new Date().getTime()
     };
-    try {
-      localStorage.setItem("nebula-tv-resume-" + state.movieId, JSON.stringify(entry));
-      var ids = JSON.parse(localStorage.getItem("nebula-tv-resume-index") || "[]");
-      ids = [state.movieId].concat(ids.filter(function (id) { return id !== state.movieId; })).slice(0, 30);
-      localStorage.setItem("nebula-tv-resume-index", JSON.stringify(ids));
-    } catch (e) {}
+    safeSet("nebula-tv-resume-" + state.movieId, entry);
+    var ids = safeGet("nebula-tv-resume-index", []);
+    var nextIds = [state.movieId];
+    for (var i = 0; i < ids.length && nextIds.length < 30; i += 1) {
+      if (ids[i] !== state.movieId) nextIds.push(ids[i]);
+    }
+    safeSet("nebula-tv-resume-index", nextIds);
     state.lastSave = new Date().getTime();
+    request("POST", "/api/resume", entry, function () {});
   }
   function clearResume(id) {
-    try {
-      localStorage.removeItem("nebula-tv-resume-" + id);
-      var ids = JSON.parse(localStorage.getItem("nebula-tv-resume-index") || "[]");
-      localStorage.setItem("nebula-tv-resume-index", JSON.stringify(ids.filter(function (x) { return x !== id; })));
-    } catch (e) {}
+    safeDel("nebula-tv-resume-" + id);
+    var ids = safeGet("nebula-tv-resume-index", []);
+    var nextIds = [];
+    for (var i = 0; i < ids.length; i += 1) {
+      if (ids[i] !== id) nextIds.push(ids[i]);
+    }
+    safeSet("nebula-tv-resume-index", nextIds);
+    request("DELETE", "/api/resume?movieId=" + encodeURIComponent(String(id)), null, function () {});
+  }
+
+  /* ── Watchlist / My List ── */
+  function getWatchlist() {
+    return safeGet("nebula-tv-watchlist", []);
+  }
+  function isInWatchlist(id) {
+    var list = getWatchlist();
+    for (var i = 0; i < list.length; i += 1) {
+      if (Number(list[i].id) === Number(id)) return true;
+    }
+    return false;
+  }
+  function toggleWatchlist(movie) {
+    if (!movie) return false;
+    var list = getWatchlist();
+    var next = [];
+    var removed = false;
+    for (var i = 0; i < list.length; i += 1) {
+      if (Number(list[i].id) === Number(movie.id)) {
+        removed = true;
+      } else {
+        next.push(list[i]);
+      }
+    }
+    if (!removed) {
+      next.unshift({
+        id: movie.id,
+        title: movie.title,
+        year: movie.year || null,
+        rating: movie.rating != null ? movie.rating : null,
+        poster: movie.poster || null,
+        backdrop: movie.backdrop || null
+      });
+      next = next.slice(0, 40);
+    }
+    safeSet("nebula-tv-watchlist", next);
+    return !removed;
+  }
+
+  /* ── Search History ── */
+  function getSearchHistory() {
+    return safeGet("nebula-tv-search-history", []);
+  }
+  function addSearchHistory(query) {
+    var q = String(query || "").trim();
+    if (!q || q.length < 2) return;
+    var list = getSearchHistory();
+    var next = [q];
+    var lower = q.toLowerCase();
+    for (var i = 0; i < list.length && next.length < 15; i += 1) {
+      if (String(list[i]).toLowerCase() !== lower) next.push(list[i]);
+    }
+    safeSet("nebula-tv-search-history", next);
+  }
+  function removeSearchHistoryItem(query) {
+    var lower = String(query || "").toLowerCase();
+    var list = getSearchHistory();
+    var next = [];
+    for (var i = 0; i < list.length; i += 1) {
+      if (String(list[i]).toLowerCase() !== lower) next.push(list[i]);
+    }
+    safeSet("nebula-tv-search-history", next);
+  }
+  function clearSearchHistory() {
+    safeDel("nebula-tv-search-history");
+  }
+
+  /* ── Sleek SVG Icons (Chromium 53 compatible) ── */
+  function svgIcon(name) {
+    if (name === "play") return '<svg class="tv-ico" viewBox="0 0 24 24"><path fill="currentColor" d="M8 5v14l11-7z"/></svg>';
+    if (name === "pause") return '<svg class="tv-ico" viewBox="0 0 24 24"><path fill="currentColor" d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg>';
+    if (name === "rwd") return '<svg class="tv-ico" viewBox="0 0 24 24"><path fill="currentColor" d="M11 18V6l-8.5 6 8.5 6zm.5-6l8.5 6V6l-8.5 6z"/></svg>';
+    if (name === "fwd") return '<svg class="tv-ico" viewBox="0 0 24 24"><path fill="currentColor" d="M4 18l8.5-6L4 6v12zm9-12v12l8.5-6L13 6z"/></svg>';
+    if (name === "speed") return '<svg class="tv-ico" viewBox="0 0 24 24"><path fill="currentColor" d="M12 4a9 9 0 0 0-9 9c0 2.1.7 4 1.9 5.5l1.5-1.4A7 7 0 1 1 19 13h2a9 9 0 0 0-9-9zm1.4 8.6l3.8-3.8-1.4-1.4-3.8 3.8a2 2 0 1 0 1.4 1.4z"/></svg>';
+    if (name === "audio") return '<svg class="tv-ico" viewBox="0 0 24 24"><path fill="currentColor" d="M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 7.97v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/></svg>';
+    if (name === "sub") return '<svg class="tv-ico" viewBox="0 0 24 24"><path fill="currentColor" d="M20 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zM4 12h4v2H4v-2zm10 6H4v-2h10v2zm6 0h-4v-2h4v2zm0-4H10v-2h10v2z"/></svg>';
+    if (name === "sources") return '<svg class="tv-ico" viewBox="0 0 24 24"><path fill="currentColor" d="M4 6h16v2H4zm0 5h16v2H4zm0 5h16v2H4z"/></svg>';
+    if (name === "exit") return '<svg class="tv-ico" viewBox="0 0 24 24"><path fill="currentColor" d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>';
+    if (name === "search") return '<svg class="tv-ico" viewBox="0 0 24 24"><path fill="currentColor" d="M15.5 14h-.79l-.28-.27A6.47 6.47 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>';
+    return "";
   }
 
   function button(action, label, cls, extra) {
     return '<button type="button" class="tv-btn ' + (cls || "") + '" data-action="' + esc(action) + '" ' + (extra || "") + '>' + label + '</button>';
   }
-  function movieCard(movie, cls) {
+  function movieCard(movie) {
     var src = imageUrl(movie.backdrop || movie.poster);
+    var pct = movie.progressPct ? Math.max(2, Math.min(100, Math.round(movie.progressPct))) : 0;
     return '<button type="button" class="movie-card" data-action="open-movie" data-id="' + esc(movie.id) + '">' +
-      '<div class="movie-art">' + (src ? '<img src="' + src + '" alt="" loading="lazy">' : '') + '</div>' +
+      '<div class="movie-art">' + (src ? '<img src="' + src + '" alt="" loading="lazy">' : '<div class="movie-art-fallback">' + esc((movie.title || "?").charAt(0)) + '</div>') +
+      (pct ? '<div class="card-progress"><div class="card-progress-fill" style="width:' + pct + '%"></div></div>' : '') +
+      '</div>' +
       '<div class="movie-info"><div class="movie-title">' + esc(movie.title) + '</div>' +
       '<div class="movie-meta">' + esc(movie.year || "Movie") + (movie.rating != null ? "  ·  ★ " + esc(Number(movie.rating).toFixed(1)) : "") + '</div></div></button>';
   }
   function shelf(title, items) {
     if (!items || !items.length) return "";
     var html = '<section class="shelf"><h2 class="shelf-title">' + esc(title) + '</h2><div class="shelf-track">';
-    var i;
-    for (i = 0; i < items.length; i += 1) html += movieCard(items[i]);
+    for (var i = 0; i < items.length; i += 1) html += movieCard(items[i]);
     return html + '</div></section>';
   }
   function header(active) {
     return '<header class="topbar"><div class="logo">NEBULA<em>•</em></div><nav class="nav">' +
       '<button type="button" data-action="home" class="' + (active === "home" ? "active" : "") + '">Home</button>' +
       '<button type="button" data-action="search-view" class="' + (active === "search" ? "active" : "") + '">Search</button>' +
-      '</nav><div class="top-status">YOUR PERSONAL CINEMA</div></header>';
+      '<button type="button" data-action="watchlist-view" class="' + (active === "watchlist" ? "active" : "") + '">My List</button>' +
+      '</nav><div class="top-status" id="tv-top-clock">' + esc(formatWallTime(new Date())) + '</div></header>';
   }
+
+  /* ── Home View ── */
   function renderHome() {
     var data = state.catalog || {};
     var hero = data.hero && data.hero.length ? data.hero[0] : (data.rows && data.rows[0] && data.rows[0].items[0]);
@@ -134,8 +295,8 @@
         '<div class="hero-content"><div class="eyebrow">FEATURED FOR YOU</div><h1>' + esc(hero.title) + '</h1>' +
         '<div class="meta">' + rating(hero) + esc(hero.year || "Movie") + ' &nbsp; • &nbsp; NEBULA PICKS</div>' +
         '<p class="overview">' + esc(hero.overview || "Discover your next favourite movie.") + '</p>' +
-        '<div class="hero-actions">' + button("open-movie", "▶ &nbsp; Explore movie", "primary", 'data-id="' + esc(hero.id) + '"') +
-        button("search-view", "⌕ &nbsp; Search") + '</div></div></section>';
+        '<div class="hero-actions">' + button("open-movie", svgIcon("play") + '<span>Explore Movie</span>', "primary", 'data-id="' + esc(hero.id) + '"') +
+        button("search-view", svgIcon("search") + '<span>Search</span>') + '</div></div></section>';
     } else {
       html += '<div class="empty-state">Your movie library is ready when sources are configured.</div>';
     }
@@ -144,95 +305,313 @@
     if (resume.length) {
       var resumes = [];
       for (i = 0; i < resume.length; i += 1) {
-        resumes.push({ id: resume[i].movieId, title: resume[i].title, year: "Resume · " + clock(resume[i].position), rating: null, backdrop: null, poster: null });
+        var pct = resume[i].duration ? (resume[i].position / resume[i].duration) * 100 : 0;
+        resumes.push({
+          id: resume[i].movieId,
+          title: resume[i].title,
+          year: "Resume · " + clock(resume[i].position),
+          rating: null,
+          backdrop: resume[i].backdrop || null,
+          poster: resume[i].poster || null,
+          progressPct: pct
+        });
       }
       html += shelf("Continue Watching", resumes);
+    }
+    var watchlist = getWatchlist();
+    if (watchlist.length) {
+      html += shelf("My List", watchlist);
     }
     if (data.rows) for (i = 0; i < data.rows.length; i += 1) html += shelf(data.rows[i].title, data.rows[i].items);
     if (data.genres && data.genres.length) {
       html += '<section class="shelf"><h2 class="shelf-title">Browse by Genre</h2><div class="shelf-track">';
       for (i = 0; i < data.genres.length; i += 1) {
-        html += '<button class="tv-btn" data-action="genre" data-id="' + esc(data.genres[i].id) + '">' + esc(data.genres[i].name) + '</button> ';
+        html += '<button type="button" class="tv-btn genre-chip" data-action="genre" data-id="' + esc(data.genres[i].id) + '" data-name="' + esc(data.genres[i].name) + '">' + esc(data.genres[i].name) + '</button>';
       }
       html += '</div></section>';
     }
     html += '</div>';
     root.innerHTML = html;
-    focusFirst();
+    focusFirst(".hero-actions .tv-btn, .movie-card");
   }
-  function renderSearch() {
-    root.innerHTML = header("search") +
-      '<div class="section-heading">Find something to watch</div>' +
-      '<form id="tv-search-form" class="search-bar"><input id="tv-search-input" type="text" placeholder="Search movies and shows…" value="' + esc(state.searchQuery) + '" autocomplete="off">' +
-      '<button class="tv-btn primary" type="submit">Search</button></form>' +
-      '<div id="tv-search-results"><div class="empty-state">Search your movie library by title.</div></div>';
-    focusFirst();
-    var input = document.getElementById("tv-search-input");
-    if (input) input.focus();
-  }
-  function openGenre(id) {
-    state.view = "search"; state.genreId = id;
-    root.innerHTML = header("search") + '<div class="section-heading">Browse by genre</div><div id="tv-search-results"><div class="empty-state">Loading titles…</div></div>';
-    request("GET", "/api/catalog/genre/" + encodeURIComponent(String(id)) + "?page=1", null, function (status, data) {
-      if (state.view !== "search" || state.genreId !== id) return;
-      var items = data.items || [], html = '<div class="grid">', i;
-      for (i = 0; i < items.length; i += 1) html += movieCard(items[i]);
+
+  /* ── Watchlist View ── */
+  function renderWatchlist() {
+    var list = getWatchlist();
+    var html = header("watchlist") + '<div class="section-heading">My List</div>';
+    if (!list.length) {
+      html += '<div class="empty-state">Your list is empty. Open any movie and select <strong>+ My List</strong> to save it here.</div>';
+    } else {
+      html += '<div class="grid">';
+      for (var i = 0; i < list.length; i += 1) html += movieCard(list[i]);
       html += '</div>';
-      if (status !== 200 || !items.length) html = '<div class="empty-state">' + esc(data.error || "No titles found in this genre.") + '</div>';
-      var box = document.getElementById("tv-search-results");
-      if (box) box.innerHTML = html;
-      focusFirst();
+    }
+    root.innerHTML = html;
+    focusFirst(".grid .movie-card, .nav button");
+  }
+
+  /* ── Search, History & Auto-fill ── */
+  function renderSearchHelpers() {
+    var box = document.getElementById("tv-search-helpers");
+    if (!box) return;
+    var q = (state.searchQuery || "").trim().toLowerCase();
+    var history = getSearchHistory();
+    var html = "";
+
+    /* 1. Auto-fill matching history + live title suggestions when typing */
+    if (q.length >= 1) {
+      var histMatches = [];
+      for (var i = 0; i < history.length; i += 1) {
+        if (history[i].toLowerCase().indexOf(q) !== -1 && history[i].toLowerCase() !== q) {
+          histMatches.push(history[i]);
+        }
+      }
+      if (histMatches.length || (state.suggestions && state.suggestions.length)) {
+        html += '<div class="autofill-panel">';
+        if (histMatches.length) {
+          html += '<div class="autofill-group"><div class="autofill-label">Auto-fill from History</div><div class="chip-row">';
+          for (var h = 0; h < histMatches.length && h < 5; h += 1) {
+            html += '<button type="button" class="history-chip autofill-chip" data-action="use-history" data-query="' + esc(histMatches[h]) + '">↺ &nbsp;' + esc(histMatches[h]) + '</button>';
+          }
+          html += '</div></div>';
+        }
+        if (state.suggestions && state.suggestions.length) {
+          html += '<div class="autofill-group"><div class="autofill-label">Quick Title Matches</div><div class="suggestion-list">';
+          for (var s = 0; s < state.suggestions.length && s < 5; s += 1) {
+            var item = state.suggestions[s];
+            html += '<div class="suggestion-row">' +
+              '<button type="button" class="suggestion-main" data-action="open-movie" data-id="' + esc(item.id) + '">' +
+              '<span class="suggestion-title">' + esc(item.title) + '</span>' +
+              '<span class="suggestion-meta">' + esc(item.year || "Movie") + (item.rating != null ? " · ★ " + esc(Number(item.rating).toFixed(1)) : "") + '</span>' +
+              '</button>' +
+              '<button type="button" class="suggestion-fill" data-action="fill-query" data-query="' + esc(item.title) + '">Fill ↗</button>' +
+              '</div>';
+          }
+          html += '</div></div>';
+        }
+        html += '</div>';
+      }
+    } else if (history.length) {
+      /* 2. Full Recent Search History when input is empty */
+      html += '<div class="history-section"><div class="history-header">' +
+        '<span class="autofill-label">Recent Searches</span>' +
+        '<button type="button" class="tv-btn subtle-btn" data-action="clear-history">Clear History</button>' +
+        '</div><div class="chip-row">';
+      for (var j = 0; j < history.length; j += 1) {
+        html += '<div class="history-pill">' +
+          '<button type="button" class="history-chip" data-action="use-history" data-query="' + esc(history[j]) + '">🕒 &nbsp;' + esc(history[j]) + '</button>' +
+          '<button type="button" class="history-del" data-action="del-history" data-query="' + esc(history[j]) + '" aria-label="Remove">×</button>' +
+          '</div>';
+      }
+      html += '</div></div>';
+    }
+
+    /* 3. Quick genres when no results are shown yet */
+    if (!state.searchResults && state.catalog && state.catalog.genres && state.catalog.genres.length) {
+      html += '<div class="history-section"><div class="autofill-label">Browse by Genre</div><div class="chip-row">';
+      for (var g = 0; g < state.catalog.genres.length; g += 1) {
+        var gr = state.catalog.genres[g];
+        html += '<button type="button" class="tv-btn genre-chip" data-action="genre" data-id="' + esc(gr.id) + '" data-name="' + esc(gr.name) + '">' + esc(gr.name) + '</button>';
+      }
+      html += '</div></div>';
+    }
+
+    box.innerHTML = html;
+  }
+
+  function fetchSuggestions(q) {
+    var seq = ++suggestSeq;
+    request("GET", "/api/search?q=" + encodeURIComponent(q), null, function (status, data) {
+      if (seq !== suggestSeq || state.view !== "search") return;
+      if (status === 200 && data && data.items) {
+        state.suggestions = data.items.slice(0, 5);
+        renderSearchHelpers();
+      }
     });
   }
 
-  function doSearch(query) {
-    state.searchQuery = query;
+  function renderSearch(keepFocusOnInput) {
+    var heading = state.genreId ? ("Genre: " + (state.genreName || "Movies")) : "Find something to watch";
+    root.innerHTML = header("search") +
+      '<div class="section-heading">' + esc(heading) + '</div>' +
+      '<form id="tv-search-form" class="search-bar">' +
+      '<input id="tv-search-input" type="text" placeholder="Type a movie title…" value="' + esc(state.searchQuery) + '" autocomplete="off">' +
+      (state.searchQuery ? '<button class="tv-btn" type="button" data-action="clear-search">Clear</button>' : '') +
+      '<button class="tv-btn primary" type="submit">Search</button></form>' +
+      '<div id="tv-search-helpers"></div>' +
+      '<div id="tv-search-results"></div>';
+    renderSearchHelpers();
+    renderSearchResultsBox();
+    var input = document.getElementById("tv-search-input");
+    if (input) {
+      input.addEventListener("input", function () {
+        state.searchQuery = input.value;
+        state.genreId = 0;
+        if (suggestTimer) clearTimeout(suggestTimer);
+        var trimmed = input.value.trim();
+        if (trimmed.length < 2) {
+          state.suggestions = [];
+          renderSearchHelpers();
+          return;
+        }
+        renderSearchHelpers();
+        suggestTimer = setTimeout(function () {
+          fetchSuggestions(trimmed);
+        }, 280);
+      });
+      if (keepFocusOnInput !== false) {
+        setTimeout(function () {
+          var el = document.getElementById("tv-search-input");
+          if (el) el.focus();
+        }, 30);
+      }
+    }
+  }
+
+  function renderSearchResultsBox() {
     var box = document.getElementById("tv-search-results");
-    if (box) box.innerHTML = '<div class="empty-state">Searching…</div>';
-    request("GET", "/api/search?q=" + encodeURIComponent(query), null, function (status, data) {
-      if (!box || state.view !== "search") return;
-      if (status !== 200) { box.innerHTML = '<div class="notice error">' + esc(data.error || "Search failed.") + '</div>'; return; }
-      var items = data.items || [], html = '<div class="grid">';
-      var i;
-      for (i = 0; i < items.length; i += 1) html += movieCard(items[i]);
-      html += '</div>';
-      if (!items.length) html = '<div class="empty-state">No matching titles found. Try another search.</div>';
-      box.innerHTML = html;
-      focusFirst();
+    if (!box) return;
+    if (state.searchError) {
+      box.innerHTML = '<div class="notice error">' + esc(state.searchError) + '</div>';
+      return;
+    }
+    if (state.searchResults === null) {
+      if (!state.genreId && !state.searchQuery) {
+        box.innerHTML = '<div class="empty-state">Type a title above or pick a recent search.</div>';
+      } else {
+        box.innerHTML = '<div class="empty-state">Searching…</div>';
+      }
+      return;
+    }
+    var items = state.searchResults;
+    if (!items.length) {
+      box.innerHTML = '<div class="empty-state">No matching titles found. Try another search.</div>';
+      return;
+    }
+    var html = '<div class="grid">';
+    for (var i = 0; i < items.length; i += 1) html += movieCard(items[i]);
+    html += '</div>';
+    box.innerHTML = html;
+  }
+
+  function openGenre(id, name) {
+    state.view = "search";
+    state.genreId = id;
+    state.genreName = name || "";
+    state.searchQuery = "";
+    state.suggestions = [];
+    state.searchResults = null;
+    state.searchError = "";
+    renderSearch(false);
+    var seq = ++searchSeq;
+    request("GET", "/api/catalog/genre/" + encodeURIComponent(String(id)) + "?page=1", null, function (status, data) {
+      if (seq !== searchSeq || state.view !== "search" || state.genreId !== id) return;
+      if (status !== 200) {
+        state.searchResults = [];
+        state.searchError = data.error || "No titles found in this genre.";
+      } else {
+        state.searchResults = data.items || [];
+      }
+      renderSearchHelpers();
+      renderSearchResultsBox();
+      focusFirst("#tv-search-results .movie-card");
     });
   }
+
+  function doSearch(query, keepInputFocus) {
+    var q = String(query || "").trim();
+    if (!q) return;
+    state.searchQuery = q;
+    state.genreId = 0;
+    state.genreName = "";
+    state.suggestions = [];
+    state.searchResults = null;
+    state.searchError = "";
+    addSearchHistory(q);
+    var input = document.getElementById("tv-search-input");
+    if (input && input.value !== q) input.value = q;
+    renderSearchHelpers();
+    renderSearchResultsBox();
+    var seq = ++searchSeq;
+    request("GET", "/api/search?q=" + encodeURIComponent(q), null, function (status, data) {
+      if (seq !== searchSeq || state.view !== "search") return;
+      if (status !== 200) {
+        state.searchResults = [];
+        state.searchError = data.error || "Search failed.";
+        renderSearchResultsBox();
+        return;
+      }
+      state.searchResults = data.items || [];
+      renderSearchHelpers();
+      renderSearchResultsBox();
+      if (!keepInputFocus) focusFirst("#tv-search-results .movie-card");
+    });
+  }
+
+  /* ── Movie Detail View ── */
   function renderDetail() {
     var m = state.movie;
     if (!m) { root.innerHTML = header("") + '<div class="empty-state">Loading movie details…</div>'; return; }
     var bg = imageUrl(m.backdrop || m.poster), poster = imageUrl(m.poster || m.backdrop);
+    var res = getResumeItem(m.id);
+    var hasResume = res && res.position > 20 && (!res.duration || res.position / res.duration < 0.97);
+    var inList = isInWatchlist(m.id);
+    var genresHtml = "";
+    if (m.genres && m.genres.length) {
+      genresHtml = '<div class="detail-genres">';
+      for (var g = 0; g < m.genres.length; g += 1) {
+        genresHtml += '<span class="detail-pill">' + esc(m.genres[g].name || m.genres[g]) + '</span>';
+      }
+      genresHtml += '</div>';
+    }
+    var playLabel = hasResume ? (svgIcon("play") + '<span>Resume · ' + esc(clock(res.position)) + '</span>') : (svgIcon("play") + '<span>Play Movie</span>');
+
     root.innerHTML = header("") + '<section class="detail">' +
       '<div class="detail-backdrop" style="' + (bg ? "background-image:url('" + bg + "');" : "") + '"></div><div class="detail-shade"></div>' +
       '<div class="detail-inner">' + (poster ? '<img class="detail-poster" src="' + poster + '" alt="">' : '<div class="detail-poster"></div>') +
       '<div class="detail-copy"><div class="eyebrow">MOVIE DETAILS</div><h1>' + esc(m.title) + '</h1>' +
-      '<div class="meta">' + rating(m) + esc(m.year || "") + (m.runtime ? ' &nbsp; · &nbsp; ' + esc(m.runtime) + ' min' : "") + '</div>' +
+      '<div class="meta">' + rating(m) + esc(m.year || "") + (m.runtime ? ' &nbsp; · &nbsp; ' + esc(formatRuntime(m.runtime)) : "") + '</div>' +
+      genresHtml +
       '<p class="overview">' + esc(m.overview || "") + '</p><div class="detail-actions">' +
-      button("find-sources", "▶ &nbsp; Play", "primary") + button("find-sources", "Choose quality") +
-      button("home", "Back to browse") + '</div><div class="detail-note">' + esc(state.sourcesNote || "Select Play to find available files from your Telegram sources.") + '</div></div></div></section>' +
+      button("find-sources", playLabel, "primary") +
+      (hasResume ? button("find-sources-fresh", "Start from beginning") : button("find-sources", "Choose quality")) +
+      button("toggle-watchlist", inList ? "✓ &nbsp; In My List" : "+ &nbsp; My List", inList ? "light" : "") +
+      (hasResume ? button("clear-resume-item", "Remove from Continue") : "") +
+      button("home", "Back") + '</div>' +
+      '<div class="detail-note">' + esc(state.sourcesNote || "Select Play to find available files from your Telegram sources.") + '</div></div></div></section>' +
       (m.similar && m.similar.length ? shelf("More Like This", m.similar) : "");
-    focusFirst();
+    focusFirst(".detail-actions .tv-btn");
   }
+
   function openMovie(id) {
-    state.view = "detail"; state.movieId = Number(id); state.movie = null; state.sourcesNote = "";
+    state.view = "detail";
+    state.movieId = Number(id);
+    state.movie = null;
+    state.sourcesNote = "";
     renderDetail();
     request("GET", "/api/movie/" + encodeURIComponent(String(id)), null, function (status, data) {
       if (state.view !== "detail" || state.movieId !== Number(id)) return;
-      if (status !== 200) { root.innerHTML = header("") + '<div class="notice error">' + esc(data.error || "Could not load this title.") + '</div>' + button("home", "Back home"); return; }
-      state.movie = data; renderDetail();
+      if (status !== 200) {
+        root.innerHTML = header("") + '<div class="notice error">' + esc(data.error || "Could not load this title.") + '</div><div style="padding:0 4.5%">' + button("home", "Back home", "primary") + '</div>';
+        focusFirst();
+        return;
+      }
+      state.movie = data;
+      renderDetail();
     });
   }
-  function openSources() {
+
+  /* ── Sources Modal ── */
+  function openSources(fromStart) {
     if (!state.movie) return;
-    state.pickerPosition = state.view === "player" && currentVideo ? currentVideo.currentTime : 0;
-    if (state.view !== "player") {
-      try {
-        var resumeItem = JSON.parse(localStorage.getItem("nebula-tv-resume-" + state.movie.id) || "null");
+    if (fromStart) {
+      state.pickerPosition = 0;
+    } else {
+      state.pickerPosition = state.view === "player" && currentVideo ? currentVideo.currentTime : 0;
+      if (state.view !== "player") {
+        var resumeItem = getResumeItem(state.movie.id);
         if (resumeItem && resumeItem.position > 20) state.pickerPosition = resumeItem.position;
-      } catch (e) {}
+      }
     }
     state.modal = "sources"; state.sources = null; state.sourcesNote = "";
     renderModal();
@@ -246,10 +625,11 @@
         renderModal();
       });
   }
+
   function renderModal() {
     if (state.modal !== "sources") return;
     var list = state.sources, html = '<div class="modal"><div class="modal-panel"><h2>Choose your source</h2>' +
-      '<p class="modal-caption">Choose a file to start playback. Quality and size are shown for each result.</p>';
+      '<p class="modal-caption">Choose a file to start playback. MP4 + H.264 + AAC is the safest format for older LG TVs.</p>';
     if (state.loading) {
       html += '<div class="notice">Connecting to Telegram and requesting the selected file…</div>';
     } else {
@@ -261,7 +641,7 @@
       var i, s;
       for (i = 0; i < list.length; i += 1) {
         s = list[i];
-        html += '<button class="source-item" data-action="select-source" data-index="' + i + '">' +
+        html += '<button type="button" class="source-item" data-action="select-source" data-index="' + i + '">' +
           '<div class="source-name">' + esc(s.quality || "Video") + (s.codec ? " · " + esc(s.codec) : "") + '</div>' +
           '<div class="source-meta">' + esc(s.fileName || s.label || "Telegram file") + ' &nbsp; · &nbsp; ' + esc(bytes(s.sizeBytes)) +
           (s.channel ? ' &nbsp; · &nbsp; @' + esc(s.channel) : "") + '</div></button>';
@@ -276,8 +656,9 @@
     var old = document.getElementById("tv-modal");
     if (old) old.parentNode.removeChild(old);
     var el = document.createElement("div"); el.id = "tv-modal"; el.innerHTML = html; root.appendChild(el);
-    focusFirst();
+    focusFirst("#tv-modal .source-item, #tv-modal .tv-btn");
   }
+
   function chooseSource(source, position) {
     if (!source) return;
     if (source.kind === "bot-result") {
@@ -299,30 +680,91 @@
     }
     beginPlayback(source, position);
   }
+
+  /* ── Video Lifecycle & Pro Player ── */
+  function stopAndUnloadVideo() {
+    if (progressTimer) { clearInterval(progressTimer); progressTimer = null; }
+    if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; }
+    if (osdTimer) { clearTimeout(osdTimer); osdTimer = null; }
+    if (currentVideo) {
+      try {
+        currentVideo.pause();
+        currentVideo.removeAttribute("src");
+        currentVideo.load();
+      } catch (e) {}
+      currentVideo = null;
+    }
+  }
+
   function beginPlayback(source, position) {
-    state.modal = ""; state.token = source.token; state.view = "player"; state.current = 0;
-    state.duration = 0; state.resumeAt = Number(position) || 0; state.error = ""; state.ended = false;
-    state.title = state.movie ? state.movie.title : source.fileName;
-    state.buffering = true; state.controlsVisible = true;
+    stopAndUnloadVideo();
+    state.modal = "";
+    state.token = source.token;
+    state.sourceMeta = source;
+    state.view = "player";
+    state.current = 0;
+    state.duration = 0;
+    state.bufferedEnd = 0;
+    state.resumeAt = Number(position) || 0;
+    state.error = "";
+    state.ended = false;
+    state.speed = 1;
+    state.title = state.movie ? state.movie.title : (source.fileName || "Video");
+    state.buffering = true;
+    state.controlsVisible = true;
     renderPlayer();
   }
+
   function renderPlayer() {
+    var badge = "";
+    if (state.sourceMeta) {
+      var parts = [];
+      if (state.sourceMeta.quality) parts.push(state.sourceMeta.quality);
+      if (state.sourceMeta.codec) parts.push(state.sourceMeta.codec);
+      if (parts.length) badge = '<span class="player-badge">' + esc(parts.join(" · ")) + '</span>';
+    }
     root.innerHTML = '<section class="player-screen">' +
       '<video id="tv-video" class="player-video" src="' + API + '/api/stream/' + encodeURIComponent(state.token) + '" preload="metadata" playsinline></video>' +
-      '<div class="player-top"><div class="player-title">' + esc(state.title) + '</div><div class="player-subtitle" id="tv-player-status">Preparing video…</div></div>' +
-      '<div class="buffering" id="tv-buffer"></div><div class="player-prompt" id="tv-player-prompt">' + button("resume-play", "▶ &nbsp; Start playback", "primary") + '</div>' +
-      '<div class="player-bottom" id="tv-player-controls"><div class="seek-line"><div class="seek-fill" id="tv-seek-fill"></div><button class="seek-hit" data-action="seek-bar" aria-label="Seek"></button></div>' +
-      '<div class="player-times" id="tv-player-times">0:00 &nbsp; / &nbsp; --:--</div><div class="player-controls-row">' +
-      button("seek-back", "−10s", "seek-control") + button("toggle-play", "PAUSE", "play", 'aria-label="Pause playback" title="Pause playback"') + button("seek-forward", "+10s", "seek-control") + button("speed", "1×") +
-      button("audio", "Audio", "", 'id="tv-audio-button" style="display:none"') +
-      button("subtitles", "Subtitles", "", 'id="tv-sub-button" style="display:none"') +
-      button("player-sources", "Sources") + button("exit-player", "Exit") +
+      '<div class="player-top" id="tv-player-top">' +
+      '<div class="player-top-left"><div class="player-title">' + esc(state.title) + badge + '</div><div class="player-subtitle" id="tv-player-status">Preparing video…</div></div>' +
+      '<div class="player-top-right"><div class="player-clock" id="tv-player-clock">' + esc(formatWallTime(new Date())) + '</div><div class="player-ends" id="tv-player-ends"></div></div>' +
+      '</div>' +
+      '<div class="buffering" id="tv-buffer"></div>' +
+      '<div class="player-osd" id="tv-osd"></div>' +
+      '<div class="player-prompt" id="tv-player-prompt">' + button("resume-play", svgIcon("play") + '<span>Start playback</span>', "primary") + '</div>' +
+      '<div class="player-bottom" id="tv-player-controls">' +
+      '<div class="seek-line"><div class="seek-buffer" id="tv-seek-buffer"></div><div class="seek-fill" id="tv-seek-fill"><span class="seek-thumb"></span></div><button type="button" class="seek-hit" data-action="seek-bar" aria-label="Seek"></button></div>' +
+      '<div class="player-times-row"><span class="player-times" id="tv-player-times">0:00  /  --:--</span><span class="player-remaining" id="tv-player-remaining"></span></div>' +
+      '<div class="player-controls-row">' +
+      button("seek-back-30", svgIcon("rwd") + '<span>30s</span>', "seek-control") +
+      button("seek-back", svgIcon("rwd") + '<span>10s</span>', "seek-control") +
+      button("toggle-play", svgIcon("pause") + '<span>PAUSE</span>', "play", 'aria-label="Pause playback" title="Pause playback"') +
+      button("seek-forward", svgIcon("fwd") + '<span>10s</span>', "seek-control") +
+      button("seek-forward-30", svgIcon("fwd") + '<span>30s</span>', "seek-control") +
+      button("speed", svgIcon("speed") + '<span>1×</span>', "ctrl-chip") +
+      button("audio", svgIcon("audio") + '<span>Audio</span>', "ctrl-chip", 'id="tv-audio-button" style="display:none"') +
+      button("subtitles", svgIcon("sub") + '<span>Subtitles</span>', "ctrl-chip", 'id="tv-sub-button" style="display:none"') +
+      button("player-sources", svgIcon("sources") + '<span>Sources</span>', "ctrl-chip") +
+      button("exit-player", svgIcon("exit") + '<span>Exit</span>', "ctrl-chip exit-chip") +
       '</div></div><div id="tv-player-modal"></div></section>';
     currentVideo = document.getElementById("tv-video");
     bindVideo();
     showControls();
-    focusFirst();
+    focusFirst('[data-action="toggle-play"]');
   }
+
+  function showOsd(message) {
+    var el = document.getElementById("tv-osd");
+    if (!el) return;
+    el.textContent = message;
+    el.className = "player-osd visible";
+    if (osdTimer) clearTimeout(osdTimer);
+    osdTimer = setTimeout(function () {
+      var box = document.getElementById("tv-osd");
+      if (box) box.className = "player-osd";
+    }, 1300);
+  }
+
   function bindVideo() {
     var v = currentVideo;
     if (!v) return;
@@ -339,13 +781,24 @@
       text("tv-player-status", "Now playing");
       updatePlayButton();
       var playControl = document.querySelector('[data-action="toggle-play"]');
-      if (playControl && document.activeElement && document.activeElement.id === "") playControl.focus();
+      if (playControl && (!document.activeElement || document.activeElement === document.body || document.activeElement.tagName === "VIDEO")) {
+        playControl.focus();
+      }
     });
     v.addEventListener("pause", function () { state.playing = false; updatePlayButton(); });
     v.addEventListener("waiting", function () { state.buffering = true; showBuffer(true); });
+    v.addEventListener("stalled", function () { state.buffering = true; showBuffer(true); });
     v.addEventListener("canplay", function () { state.buffering = false; showBuffer(false); });
+    v.addEventListener("progress", function () {
+      if (!v.buffered || !v.buffered.length) return;
+      try {
+        state.bufferedEnd = v.buffered.end(v.buffered.length - 1);
+        updateTime();
+      } catch (e) {}
+    });
     v.addEventListener("timeupdate", function () {
-      state.current = v.currentTime || 0; state.duration = v.duration || state.duration;
+      state.current = v.currentTime || 0;
+      state.duration = v.duration || state.duration;
       updateTime();
       if (new Date().getTime() - state.lastSave > 5000) saveResume();
     });
@@ -384,12 +837,15 @@
       if (state.resumeAt > 5) saveResume();
       showBuffer(false); text("tv-player-status", message); updatePlayButton(); showControls(); showPrompt(true);
     });
-    try { var result = v.play(); if (result && result.catch) result.catch(function () { showPrompt(true); }); }
-    catch (e) { showPrompt(true); }
+    try {
+      var result = v.play();
+      if (result && result.catch) result.catch(function () { showPrompt(true); });
+    } catch (e) { showPrompt(true); }
     setTimeout(refreshTracks, 700);
     if (progressTimer) clearInterval(progressTimer);
     progressTimer = setInterval(refreshTracks, 2500);
   }
+
   function text(id, value) { var el = document.getElementById(id); if (el) el.textContent = value; }
   function showBuffer(show) { var el = document.getElementById("tv-buffer"); if (el) el.style.display = show ? "block" : "none"; }
   function showPrompt(show, label) {
@@ -401,38 +857,62 @@
       el.innerHTML = button("retry-playback", "↻ &nbsp; Retry playback", "primary") +
         button("player-sources", "Choose another source") +
         button("exit-player", "Back to details");
+      focusFirst("#tv-player-prompt .tv-btn");
       return;
     }
-    el.innerHTML = button(state.ended ? "resume-play" : "resume-play", label || (state.ended ? "↻ &nbsp; Watch again" : "▶ &nbsp; Start playback"), "primary");
+    el.innerHTML = button("resume-play", label || (state.ended ? "↻ &nbsp; Watch again" : svgIcon("play") + "<span>Start playback</span>"), "primary");
+    focusFirst("#tv-player-prompt .tv-btn");
   }
-  function updatePlayButton() { var el = document.querySelector('[data-action="toggle-play"]'); if (el) { var label = state.playing ? "PAUSE" : "PLAY"; el.textContent = label; el.setAttribute("aria-label", state.playing ? "Pause playback" : "Play playback"); el.setAttribute("title", state.playing ? "Pause playback" : "Play playback"); } }
+  function updatePlayButton() {
+    var el = document.querySelector('[data-action="toggle-play"]');
+    if (!el) return;
+    el.innerHTML = state.playing ? (svgIcon("pause") + '<span>PAUSE</span>') : (svgIcon("play") + '<span>PLAY</span>');
+    el.setAttribute("aria-label", state.playing ? "Pause playback" : "Play playback");
+    el.setAttribute("title", state.playing ? "Pause playback" : "Play playback");
+  }
   function updateTime() {
     var fill = document.getElementById("tv-seek-fill");
-    if (fill) fill.style.width = (state.duration > 0 ? Math.min(100, state.current / state.duration * 100) : 0) + "%";
+    var buf = document.getElementById("tv-seek-buffer");
+    if (fill) fill.style.width = (state.duration > 0 ? Math.min(100, (state.current / state.duration) * 100) : 0) + "%";
+    if (buf) buf.style.width = (state.duration > 0 ? Math.min(100, (state.bufferedEnd / state.duration) * 100) : 0) + "%";
     text("tv-player-times", clock(state.current) + "  /  " + (state.duration ? clock(state.duration) : "--:--"));
+    if (state.duration > 0 && isFinite(state.duration)) {
+      var rem = Math.max(0, state.duration - state.current);
+      text("tv-player-remaining", "-" + clock(rem) + " left");
+      var endsAt = new Date(new Date().getTime() + (rem / (state.speed || 1)) * 1000);
+      text("tv-player-ends", "Ends at " + formatWallTime(endsAt));
+    } else {
+      text("tv-player-remaining", "");
+      text("tv-player-ends", "");
+    }
+    text("tv-player-clock", formatWallTime(new Date()));
   }
   function refreshTracks() {
     if (!currentVideo || state.view !== "player") return;
     var a = currentVideo.audioTracks, t = currentVideo.textTracks;
     var audioButton = document.getElementById("tv-audio-button");
     var subButton = document.getElementById("tv-sub-button");
-    if (audioButton) audioButton.style.display = a && a.length > 1 ? "inline-block" : "none";
+    if (audioButton) audioButton.style.display = a && a.length > 1 ? "inline-flex" : "none";
     if (subButton) {
       var count = 0, i;
       if (t) for (i = 0; i < t.length; i += 1) if (t[i].kind === "subtitles" || t[i].kind === "captions") count += 1;
-      subButton.style.display = count ? "inline-block" : "none";
+      subButton.style.display = count ? "inline-flex" : "none";
     }
   }
   function showControls() {
     state.controlsVisible = true;
     var el = document.getElementById("tv-player-controls");
+    var top = document.getElementById("tv-player-top");
     if (el) el.className = "player-bottom";
+    if (top) top.className = "player-top";
     if (hideTimer) clearTimeout(hideTimer);
     hideTimer = setTimeout(function () {
       if (state.playing && !state.modal) {
         state.controlsVisible = false;
         var controls = document.getElementById("tv-player-controls");
+        var topBar = document.getElementById("tv-player-top");
         if (controls) controls.className = "player-bottom controls-hidden";
+        if (topBar) topBar.className = "player-top controls-hidden";
         var active = document.activeElement;
         if (active && active.blur) active.blur();
       }
@@ -463,30 +943,32 @@
       return;
     }
     try {
-      /* currentTime gives precise 10-second steps and is supported by legacy Chromium 53. */
+      /* currentTime gives precise steps and is supported by legacy Chromium 53. */
       try { v.currentTime = target; }
       catch (seekError) { if (typeof v.fastSeek === "function") v.fastSeek(target); else throw seekError; }
       state.current = target;
       state.resumeAt = target;
       state.error = "";
       updateTime();
-      text("tv-player-status", (delta < 0 ? "Back 10 seconds · " : "Forward 10 seconds · ") + clock(target));
+      var dirLabel = (delta < 0 ? "−" : "+") + Math.abs(delta) + "s";
+      text("tv-player-status", dirLabel + " · " + clock(target));
+      showOsd(dirLabel + "  ·  " + clock(target));
     } catch (e) {
       try { v.currentTime = target; }
       catch (ignored) { text("tv-player-status", "This stream does not support seeking at the moment."); }
     }
     showControls();
   }
+
   function playerModal(title, items, type) {
     var html = '<div class="modal"><div class="modal-panel"><h2>' + esc(title) + '</h2><p class="modal-caption">Select an option using the remote.</p>';
-    var i;
-    for (i = 0; i < items.length; i += 1) {
-      html += '<button class="source-item" data-action="track-select" data-track="' + i + '" data-track-type="' + type + '">' +
+    for (var i = 0; i < items.length; i += 1) {
+      html += '<button type="button" class="source-item" data-action="track-select" data-track="' + i + '" data-track-type="' + type + '">' +
         '<div class="source-name">' + esc(items[i].label) + (items[i].enabled ? "  ✓" : "") + '</div></button>';
     }
     html += '<div style="margin-top:14px">' + button("close-player-modal", "Close") + '</div></div></div>';
     var box = document.getElementById("tv-player-modal");
-    if (box) { box.innerHTML = html; focusFirst(); }
+    if (box) { box.innerHTML = html; focusFirst("#tv-player-modal .source-item, #tv-player-modal .tv-btn"); }
     state.modal = type;
     showControls();
   }
@@ -501,7 +983,9 @@
         currentVideo.playbackRate = speeds[index];
         state.speed = speeds[index];
         var speedButton = document.querySelector('[data-action="speed"]');
-        if (speedButton) speedButton.textContent = state.speed + "×";
+        if (speedButton) speedButton.innerHTML = svgIcon("speed") + '<span>' + state.speed + '×</span>';
+        showOsd(state.speed + "× speed");
+        updateTime();
       }
     } else {
       var captions = currentVideo.textTracks, visibleIndex = -1, j;
@@ -517,7 +1001,9 @@
   function closePlayerModal() {
     var box = document.getElementById("tv-player-modal");
     if (box) box.innerHTML = "";
-    state.modal = ""; showControls(); focusFirst();
+    state.modal = "";
+    showControls();
+    focusFirst('[data-action="toggle-play"]');
   }
   function openTrackPicker(type) {
     if (!currentVideo) return;
@@ -557,11 +1043,7 @@
   function retryPlayback() {
     var position = currentVideo ? (currentVideo.currentTime || state.current) : state.resumeAt;
     if (position > 5) saveResume();
-    if (progressTimer) clearInterval(progressTimer);
-    if (currentVideo) {
-      try { currentVideo.pause(); currentVideo.removeAttribute("src"); currentVideo.load(); } catch (e) {}
-    }
-    currentVideo = null;
+    stopAndUnloadVideo();
     state.resumeAt = Math.max(0, position);
     state.error = "";
     state.ended = false;
@@ -574,22 +1056,30 @@
 
   function exitPlayer() {
     saveResume();
-    if (progressTimer) clearInterval(progressTimer);
-    if (hideTimer) clearTimeout(hideTimer);
-    currentVideo = null;
-    state.view = "detail"; state.modal = ""; state.error = "";
+    stopAndUnloadVideo();
+    state.view = "detail";
+    state.modal = "";
+    state.error = "";
     renderDetail();
   }
 
-  function focusFirst() {
+  /* ── Spatial D-pad Navigation ── */
+  function focusFirst(selector) {
     setTimeout(function () {
       if (!root) return;
-      var el = root.querySelector('[data-action]:not([disabled])');
+      var el = selector ? root.querySelector(selector) : null;
+      if (!el) el = root.querySelector('[data-action]:not([disabled])');
       if (el && el.focus) el.focus();
-    }, 20);
+    }, 25);
   }
   function moveFocus(direction) {
-    var list = root.querySelectorAll('button:not([disabled]), input:not([disabled])');
+    var scope = root;
+    if (state.modal === "sources") {
+      scope = document.getElementById("tv-modal") || root;
+    } else if (state.modal) {
+      scope = document.getElementById("tv-player-modal") || root;
+    }
+    var list = scope.querySelectorAll('button:not([disabled]), input:not([disabled])');
     var active = document.activeElement, i, currentRect, candidate, rect;
     if (!active || !active.getBoundingClientRect) { if (list.length) list[0].focus(); return; }
     currentRect = active.getBoundingClientRect();
@@ -612,19 +1102,36 @@
     }
     if (best) {
       best.focus();
-      if (best.scrollIntoView) best.scrollIntoView();
+      if (typeof best.scrollIntoViewIfNeeded === "function") best.scrollIntoViewIfNeeded(true);
+      else if (best.scrollIntoView) best.scrollIntoView();
     }
   }
   function back() {
     if (state.modal) {
-      if (state.modal === "sources") { state.modal = ""; var m = document.getElementById("tv-modal"); if (m) m.parentNode.removeChild(m); }
-      else closePlayerModal();
+      if (state.modal === "sources") {
+        state.modal = "";
+        var m = document.getElementById("tv-modal");
+        if (m) m.parentNode.removeChild(m);
+        if (state.view === "player") {
+          showControls();
+          focusFirst('[data-action="toggle-play"]');
+        } else {
+          focusFirst(".detail-actions .tv-btn");
+        }
+      } else {
+        closePlayerModal();
+      }
       return;
     }
     if (state.view === "player") { exitPlayer(); return; }
-    if (state.view === "detail" || state.view === "search") { state.view = "home"; renderHome(); return; }
+    if (state.view === "detail" || state.view === "search" || state.view === "watchlist") {
+      state.view = "home";
+      renderHome();
+      return;
+    }
   }
 
+  /* ── Auth & Catalog Boot ── */
   function renderPin() {
     root.innerHTML = '<div class="boot-screen"><div class="brand-mark">N</div><div class="boot-title">NEBULA</div>' +
       '<div class="modal" style="position:relative;background:transparent"><div class="modal-panel pin-panel"><h2>Enter your PIN</h2>' +
@@ -635,8 +1142,14 @@
   function loadCatalog() {
     request("GET", "/api/catalog", null, function (status, data) {
       if (status === 401) { state.pinRequired = true; renderPin(); return; }
-      if (status !== 200) { root.innerHTML = '<div class="boot-screen"><div class="brand-mark">N</div><div class="boot-title">NEBULA</div><div class="notice error">' + esc(data.error || "Nebula could not connect to its library.") + '</div>' + button("retry", "Try again", "primary") + '</div>'; return; }
-      state.catalog = data; state.view = "home"; renderHome();
+      if (status !== 200) {
+        root.innerHTML = '<div class="boot-screen"><div class="brand-mark">N</div><div class="boot-title">NEBULA</div><div class="notice error">' + esc(data.error || "Nebula could not connect to its library.") + '</div>' + button("retry", "Try again", "primary") + '</div>';
+        focusFirst();
+        return;
+      }
+      state.catalog = data;
+      state.view = "home";
+      renderHome();
     });
   }
   function submitPin() {
@@ -652,18 +1165,72 @@
     while (el && el !== root && !el.getAttribute("data-action")) el = el.parentNode;
     if (!el || el === root) return;
     var action = el.getAttribute("data-action"), id = el.getAttribute("data-id");
+
     if (action === "home") { state.view = "home"; state.modal = ""; renderHome(); }
-    else if (action === "search-view") { state.view = "search"; state.searchQuery = ""; renderSearch(); }
+    else if (action === "search-view") {
+      state.view = "search"; state.searchQuery = ""; state.genreId = 0; state.genreName = "";
+      state.suggestions = []; state.searchResults = null; state.searchError = "";
+      renderSearch(true);
+    }
+    else if (action === "watchlist-view") { state.view = "watchlist"; state.modal = ""; renderWatchlist(); }
     else if (action === "open-movie") openMovie(id);
-    else if (action === "find-sources") openSources();
-    else if (action === "close-modal") { state.modal = ""; var modal = document.getElementById("tv-modal"); if (modal) modal.parentNode.removeChild(modal); focusFirst(); }
-    else if (action === "select-source") { if (state.loading) return; var sourceIndex = Number(el.getAttribute("data-index")); chooseSource(state.sources && state.sources[sourceIndex], state.pickerPosition); }
-    else if (action === "genre") openGenre(Number(id));
+    else if (action === "find-sources") openSources(false);
+    else if (action === "find-sources-fresh") openSources(true);
+    else if (action === "toggle-watchlist") {
+      toggleWatchlist(state.movie);
+      renderDetail();
+    }
+    else if (action === "clear-resume-item") {
+      if (state.movie) { clearResume(state.movie.id); renderDetail(); }
+    }
+    else if (action === "use-history") {
+      var hq = el.getAttribute("data-query") || "";
+      doSearch(hq, false);
+    }
+    else if (action === "fill-query") {
+      var fq = el.getAttribute("data-query") || "";
+      state.searchQuery = fq;
+      var inp = document.getElementById("tv-search-input");
+      if (inp) { inp.value = fq; inp.focus(); }
+      doSearch(fq, false);
+    }
+    else if (action === "del-history") {
+      removeSearchHistoryItem(el.getAttribute("data-query") || "");
+      renderSearchHelpers();
+    }
+    else if (action === "clear-history") {
+      clearSearchHistory();
+      renderSearchHelpers();
+    }
+    else if (action === "clear-search") {
+      state.searchQuery = ""; state.suggestions = []; state.searchResults = null; state.searchError = "";
+      renderSearch(true);
+    }
+    else if (action === "close-modal") {
+      state.modal = "";
+      var modal = document.getElementById("tv-modal");
+      if (modal) modal.parentNode.removeChild(modal);
+      if (state.view === "player") {
+        showControls();
+        focusFirst('[data-action="toggle-play"]');
+      } else {
+        focusFirst(".detail-actions .tv-btn");
+      }
+    }
+    else if (action === "select-source") {
+      if (state.loading) return;
+      var sourceIndex = Number(el.getAttribute("data-index"));
+      chooseSource(state.sources && state.sources[sourceIndex], state.pickerPosition);
+    }
+    else if (action === "genre") openGenre(Number(id), el.getAttribute("data-name") || "");
     else if (action === "submit-pin") submitPin();
     else if (action === "retry") loadCatalog();
     else if (action === "resume-play") {
-      if (state.ended) { currentVideo.currentTime = 0; state.ended = false; }
-      if (currentVideo) { var result = currentVideo.play(); if (result && result.catch) result.catch(function () {}); }
+      if (currentVideo) {
+        if (state.ended) { currentVideo.currentTime = 0; state.ended = false; }
+        var result = currentVideo.play();
+        if (result && result.catch) result.catch(function () {});
+      }
       showPrompt(false); showControls();
     }
     else if (action === "exit-player") exitPlayer();
@@ -672,15 +1239,29 @@
       if (!state.loading && state.retrySource) chooseSource(state.retrySource, state.retryPosition);
     }
     else if (action === "retry-source-search") {
-      if (!state.loading) openSources();
+      if (!state.loading) openSources(false);
     }
-    else if (action === "toggle-play") { if (currentVideo) { if (currentVideo.paused) currentVideo.play(); else currentVideo.pause(); showControls(); } }
+    else if (action === "toggle-play") {
+      if (currentVideo) {
+        if (currentVideo.paused) { currentVideo.play(); showOsd("Playing"); }
+        else { currentVideo.pause(); showOsd("Paused"); }
+        showControls();
+      }
+    }
     else if (action === "seek-back") seek(-10);
     else if (action === "seek-forward") seek(10);
+    else if (action === "seek-back-30") seek(-30);
+    else if (action === "seek-forward-30") seek(30);
     else if (action === "seek-bar") {
-      if (currentVideo && currentVideo.duration) {
-        var rect = el.getBoundingClientRect(), ratio = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
-        currentVideo.currentTime = ratio * currentVideo.duration; showControls();
+      if (currentVideo && isFinite(currentVideo.duration) && currentVideo.duration > 0) {
+        var rect = el.getBoundingClientRect();
+        var ratio = Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width));
+        var target = ratio * currentVideo.duration;
+        currentVideo.currentTime = target;
+        state.current = target;
+        updateTime();
+        showOsd(clock(target));
+        showControls();
       }
     }
     else if (action === "audio") openTrackPicker("audio");
@@ -688,7 +1269,7 @@
     else if (action === "speed") openSpeedPicker();
     else if (action === "track-select") selectTrack(Number(el.getAttribute("data-track")), el.getAttribute("data-track-type"));
     else if (action === "close-player-modal") closePlayerModal();
-    else if (action === "player-sources") { state.modal = "sources"; openSources(); }
+    else if (action === "player-sources") { state.modal = "sources"; openSources(false); }
   }
 
   function init() {
@@ -699,18 +1280,33 @@
       if (event.target && event.target.id === "tv-search-form") {
         event.preventDefault();
         var input = document.getElementById("tv-search-input");
-        if (input && input.value.trim()) doSearch(input.value.trim());
+        if (input && input.value.trim()) doSearch(input.value.trim(), false);
       }
     });
+    if (clockTimer) clearInterval(clockTimer);
+    clockTimer = setInterval(function () {
+      var topClock = document.getElementById("tv-top-clock");
+      if (topClock) topClock.textContent = formatWallTime(new Date());
+      var pClock = document.getElementById("tv-player-clock");
+      if (pClock) pClock.textContent = formatWallTime(new Date());
+    }, 30000);
+
     document.addEventListener("keydown", function (event) {
       var key = event.keyCode || event.which, target = event.target;
-      if (key === 461 || key === 10009 || event.key === "Escape" || (key === 8 && target.tagName !== "INPUT")) {
+      if (key === 461 || key === 10009 || event.key === "Escape" || (key === 8 && target && target.tagName !== "INPUT" && target.tagName !== "TEXTAREA")) {
         event.preventDefault();
         var now = new Date().getTime();
         if (now - lastBackAt > 350) { lastBackAt = now; back(); }
         return;
       }
       if (state.view === "player") {
+        /* LG webOS dedicated remote media keys: Play=415, Pause=19, Stop=413, Rewind=412, FastForward=417 */
+        if (key === 415 && currentVideo) { event.preventDefault(); currentVideo.play(); showOsd("Playing"); showControls(); return; }
+        if (key === 19 && currentVideo) { event.preventDefault(); currentVideo.pause(); showOsd("Paused"); showControls(); return; }
+        if (key === 413) { event.preventDefault(); exitPlayer(); return; }
+        if (key === 412) { event.preventDefault(); seek(-10); return; }
+        if (key === 417) { event.preventDefault(); seek(10); return; }
+
         if (target && target.getAttribute && target.getAttribute("data-action") === "seek-bar" && (key === 37 || key === 39)) {
           event.preventDefault(); seek(key === 37 ? -10 : 10); return;
         }
@@ -718,17 +1314,28 @@
           event.preventDefault(); seek(key === 37 ? -10 : 10); return;
         }
         if (key === 13 || key === 32) {
-          if (!state.controlsVisible) { event.preventDefault(); showControls(); return; }
+          if (!state.controlsVisible) {
+            event.preventDefault();
+            showControls();
+            focusFirst('[data-action="toggle-play"]');
+            return;
+          }
         }
         if (key === 37 || key === 38 || key === 39 || key === 40) {
           if (key === 38 || key === 40) showControls();
           if (state.controlsVisible) { event.preventDefault(); moveFocus(key === 37 ? "left" : key === 39 ? "right" : key === 38 ? "up" : "down"); }
         }
         if (key === 13 && target && target.tagName === "VIDEO") {
-          event.preventDefault(); if (currentVideo && currentVideo.paused) currentVideo.play(); else if (currentVideo) currentVideo.pause();
+          event.preventDefault();
+          if (currentVideo && currentVideo.paused) { currentVideo.play(); showOsd("Playing"); }
+          else if (currentVideo) { currentVideo.pause(); showOsd("Paused"); }
+          showControls();
         }
       } else if (key === 37 || key === 38 || key === 39 || key === 40) {
-        if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) return;
+        if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA")) {
+          if (key === 40) { event.preventDefault(); moveFocus("down"); }
+          return;
+        }
         event.preventDefault(); moveFocus(key === 37 ? "left" : key === 39 ? "right" : key === 38 ? "up" : "down");
       }
       if (key === 13 && target && target.id === "tv-pin") submitPin();
