@@ -58,6 +58,7 @@ export default function SettingsPage() {
         throw new Error(body.error ?? "Could not load settings (HTTP " + res.status + ").");
       }
       setData(body);
+      setSearchBotDraft(body.searchBot ? "@" + body.searchBot.replace(/^@/, "") : "");
       setLoadError(null);
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : "Could not load settings.");
@@ -77,7 +78,10 @@ export default function SettingsPage() {
         return body;
       })
       .then((body) => {
-        if (!cancelled) setData(body);
+        if (!cancelled) {
+          setData(body);
+          setSearchBotDraft(body.searchBot ? "@" + body.searchBot.replace(/^@/, "") : "");
+        }
       })
       .catch((err: unknown) => {
         if (!cancelled) setLoadError(err instanceof Error ? err.message : "Could not load settings.");
@@ -89,10 +93,6 @@ export default function SettingsPage() {
       cancelled = true;
     };
   }, []);
-
-  useEffect(() => {
-    setSearchBotDraft(data?.searchBot ? "@" + data.searchBot.replace(/^@/, "") : "");
-  }, [data?.searchBot]);
 
   async function saveSearchBot() {
     setSavingSearchBot(true);
