@@ -18,7 +18,8 @@
     "postgres": "^3.4.5",
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "teleproto": "^1.236.0"
+    "teleproto": "^1.236.0",
+    "qrcode-terminal": "^0.12.0"
   },
   "devDependencies": {
     "@tailwindcss/turbopack": "4.3.3",
