@@ -113,7 +113,7 @@ export function findMkvClusterInChunk(
  * Patch the Segment element's size to "unknown" (0x01FFFFFFFFFFFFFF) when it
  * uses an 8-byte VINT so a spliced MKV stream plays cleanly to EOF.
  */
-export function patchSegmentSizeUnknown(header: Buffer): Buffer {
+export function patchSegmentSizeUnknown(header: Uint8Array): Uint8Array {
   const out = Buffer.from(header);
   for (let i = 0; i <= Math.min(out.length - 12, 128); i += 1) {
     if (

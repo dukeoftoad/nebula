@@ -237,7 +237,7 @@ export async function GET(
               })) {
                 hdrChunks.push(Buffer.from(c));
               }
-              let hdrSlice = Buffer.concat(hdrChunks).subarray(hdrSkip, hdrSkip + hdrNeed);
+              let hdrSlice: Uint8Array = Buffer.concat(hdrChunks).subarray(hdrSkip, hdrSkip + hdrNeed);
               if (vStart === 0) hdrSlice = patchSegmentSizeUnknown(hdrSlice);
               controller.enqueue(hdrSlice);
             }
