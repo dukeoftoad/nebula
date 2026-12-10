@@ -33,6 +33,20 @@ export function MovieDetail({ movie }: { movie: MovieDetail }) {
     return () => clearTimeout(t);
   }, [movie.id]);
 
+  // The detail-page picker consumes the TV Back key before global navigation.
+  useEffect(() => {
+    if (!sourcesOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.keyCode === 461 || event.keyCode === 10009 || event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        setSourcesOpen(false);
+      }
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => document.removeEventListener("keydown", onKeyDown, true);
+  }, [sourcesOpen]);
+
   // Lazy-load sources on first open; keep the picker visible while loading
   async function loadSources() {
     setSourcesLoading(true);
@@ -173,10 +187,20 @@ export function MovieDetail({ movie }: { movie: MovieDetail }) {
       {sourcesOpen && (
         <div className="overlay-backdrop flex items-center justify-center">
           <div className="fade-in w-full max-w-2xl rounded-xl border border-white/10 bg-[var(--nb-surface)] p-6">
-            <h2 className="mb-1 text-xl font-black">Choose a source</h2>
-            <p className="mb-5 text-xs text-white/50">
-              Press OK to select · Back to close
-            </p>
+            <div className="mb-5 flex items-start justify-between gap-4">
+              <div>
+                <h2 className="mb-1 text-xl font-black">Choose a source</h2>
+                <p className="text-xs text-white/50">Press OK to select · Back to close</p>
+              </div>
+              <Focusable
+                id="detail-sources-close"
+                onClick={() => setSourcesOpen(false)}
+                ariaLabel="Close source picker"
+                className="rounded-md bg-white/10 px-3 py-2 text-xs font-bold hover:bg-white/20"
+              >
+                Close
+              </Focusable>
+            </div>
             <div className="no-scrollbar max-h-[50vh] space-y-2 overflow-y-auto pr-1">
               {(sources ?? []).map((s, i) => (
                 <Focusable
