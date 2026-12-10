@@ -480,6 +480,7 @@ export function Player({
 
           setControlsVisible(true);
           setBuffering(false);
+          setPlaying(false);
           if (!reachedRealEnd) {
             setEnded(false);
             setError("The stream stopped before the full video arrived. Your position is saved. Retry playback or choose another source.");
@@ -502,6 +503,7 @@ export function Player({
         }}
         onError={(e) => {
           const v = e.currentTarget;
+          setPlaying(false);
           setBuffering(false);
           if (v.currentTime > 5 && Number.isFinite(v.duration) && v.duration > 0) {
             saveResume({
