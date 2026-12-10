@@ -84,6 +84,21 @@ Official platform references:
 - [Build your first webOS TV app](https://webostv.developer.lge.com/develop/getting-started/build-your-first-web-app)
 - [LG developer workflow and device testing](https://webostv.developer.lge.com/develop/getting-started/developer-workflow)
 
+## Interrupted playback and Telegram recovery
+
+Nebula treats a Telegram byte stream that ends before the requested HTTP range
+is complete as a failed transfer, not as a successfully completed video. The
+player also checks that playback reached the reported end of the media before
+showing the Finished state. On interruption it preserves the current position
+and offers **Retry playback** or **Choose another source**.
+
+The Telegram client verifies cached connection state before reuse, reconnects
+stale clients, and enables teleproto's automatic reconnect and media download
+retries on Vercel as well as self-hosted deployments. The TV source picker
+offers a retry for interrupted Telegram searches and bot file selections. A
+server request that exceeds the TV client's 55-second request timeout is
+reported as recoverable instead of leaving the remote stuck on a spinner.
+
 ## Switching embedded audio tracks
 
 Nebula's player has an **Audio** control when the current video exposes more
