@@ -2,13 +2,13 @@
 
 Nebula gives you a premium, remote-friendly streaming interface on your TV: a
 TMDB-powered movie catalog, genre browsing and search, and direct HTTP
-range-streaming of video files from **your own Telegram channels** — no
+range-streaming of video files from Telegram channels or an existing movie-search bot — no
 full-file downloads, instant seeking, 4K-capable.
 
 ```
 TMDB (metadata)  ──┐
                    ├──▶  Next.js app (this repo)  ──▶  LG webOS TV browser / web app
-Telegram (media) ──┘         │
+Telegram (channels + search bot) ──┘         │
                              └── MTProto (teleproto) byte-range downloads
 ```
 
@@ -17,7 +17,7 @@ Telegram (media) ──┘         │
 - **Netflix-style UI** — auto-rotating hero, carousels, continue-watching, details pages, search, genre browsing
 - **TV-first navigation** — custom D-pad spatial navigation engine, Magic Remote pointer + on-screen keyboard, Back key handling (webOS keycode 461)
 - **Streaming engine** — HTTP `206 Partial Content`, `416` range errors, suffix ranges, chunk-capped responses, client-disconnect aborts, byte-exact integrity
-- **Telegram media discovery** — searches your configured channels, parses release filenames, scores title/year/quality matches
+- **Telegram media discovery** — searches configured channels and can message a configured movie-search bot from your signed-in user account, interpret inline result buttons, request the selected file, and stream the returned document
 - **Player** — fullscreen, seek bar, ±10s, resume playback, source/quality hot-switching, buffering + codec-error states
 - **Demo Mode** — full product experience with built-in open movies and test streams, zero credentials required
 - **Security** — optional PIN gate, HMAC-signed stream tokens, per-IP rate limiting
@@ -57,6 +57,7 @@ the recommended 4K setup.
 | `TMDB_API_KEY` | [themoviedb.org/settings/api](https://www.themoviedb.org/settings/api) (free) |
 | `TELEGRAM_API_ID` / `TELEGRAM_API_HASH` | [my.telegram.org](https://my.telegram.org) → API development tools |
 | `TELEGRAM_SESSION` | `npm run session` (interactive generator) |
+| `TELEGRAM_SEARCH_BOT` | Optional existing search-bot username (or configure it in Settings) |
 | `TELEGRAM_CHANNELS` | Comma-separated channel usernames/ids **your account can read** |
 | `APP_SECRET` | `openssl rand -hex 32` |
 | `APP_PIN` | Optional 4-8 digit PIN that locks the app |

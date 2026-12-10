@@ -18,6 +18,8 @@ export function MovieDetail({ movie }: { movie: MovieDetail }) {
   const [sourcesOpen, setSourcesOpen] = useState(false);
   const [sourcesLoading, setSourcesLoading] = useState(false);
   const [selected, setSelected] = useState<MediaSource | null>(null);
+  const [selecting, setSelecting] = useState(false);
+  const [selectError, setSelectError] = useState<string | null>(null);
   const [resumePos, setResumePos] = useState<number | null>(null);
   const resumeRead = useRef(false);
 
@@ -81,9 +83,30 @@ export function MovieDetail({ movie }: { movie: MovieDetail }) {
     if (sources === null) await loadSources();
   }
 
-  function play(s: MediaSource | null) {
-    if (!s) return;
-    router.push(`/watch/${movie.id}?src=${encodeURIComponent(s.token)}&title=${encodeURIComponent(movie.title)}`);
+  async function play(s: MediaSource | null) {
+    if (!s || selecting) return;
+    setSelectError(null);
+    let playable = s;
+    if (s.kind === "bot-result") {
+      setSelecting(true);
+      try {
+        const res = await fetch("/api/telegram/select", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ token: s.token }),
+        });
+        const body = (await res.json().catch(() => ({}))) as { source?: MediaSource; error?: string };
+        if (!res.ok || !body.source) throw new Error(body.error ?? "The Telegram bot did not return a playable file.");
+        playable = body.source;
+      } catch (err) {
+        setSelectError(err instanceof Error ? err.message : "Could not retrieve the selected Telegram file.");
+        return;
+      } finally {
+        setSelecting(false);
+      }
+    }
+    setSourcesOpen(false);
+    router.push(`/watch/${movie.id}?src=${encodeURIComponent(playable.token)}&title=${encodeURIComponent(movie.title)}`);
   }
 
   const activeSource = selected ?? sources?.[0] ?? null;
@@ -201,6 +224,13 @@ export function MovieDetail({ movie }: { movie: MovieDetail }) {
                 Close
               </Focusable>
             </div>
+            {selectError && <p role="alert" className="mb-3 rounded-lg bg-rose-400/10 p-3 text-xs text-rose-200">{selectError}</p>}
+            {selecting && (
+              <div className="mb-3 flex items-center gap-3 rounded-lg bg-white/5 p-3 text-xs text-white/70" role="status">
+                <div className="spinner" />
+                Requesting the selected file from Telegram…
+              </div>
+            )}
             <div className="no-scrollbar max-h-[50vh] space-y-2 overflow-y-auto pr-1">
               {(sources ?? []).map((s, i) => (
                 <Focusable
@@ -209,10 +239,10 @@ export function MovieDetail({ movie }: { movie: MovieDetail }) {
                   autoFocus={i === 0}
                   onClick={() => {
                     setSelected(s);
-                    setSourcesOpen(false);
-                    play(s);
+                    void play(s);
                   }}
-                  className="flex w-full items-center justify-between gap-4 rounded-lg border border-white/10 bg-[var(--nb-surface-2)]/60 p-4 text-left hover:bg-[var(--nb-surface-2)]"
+                  disabled={selecting}
+                  className="flex w-full items-center justify-between gap-4 rounded-lg border border-white/10 bg-[var(--nb-surface-2)]/60 p-4 text-left hover:bg-[var(--nb-surface-2)] disabled:opacity-50"
                 >
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">

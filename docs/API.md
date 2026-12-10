@@ -150,3 +150,12 @@ interface Movie {
   year: number | null; rating: number | null; genreIds: number[];
 }
 ```
+
+
+## Telegram movie-search bot
+
+Configure an existing bot username in Settings (or set `TELEGRAM_SEARCH_BOT`). Nebula uses the user's `TELEGRAM_SESSION` MTProto session: it sends the catalog movie title to that bot, reads incoming replies and callback-button labels, then exposes selectable file results.
+
+Selecting a callback result calls `POST /api/telegram/select` with the short-lived signed selection token. The server invokes the Telegram callback using the stored button data, waits for a video/document message in the bot chat, and returns a normal signed stream source. The client then uses the existing `/api/stream/{token}` byte-range endpoint.
+
+The search bot does not need to be owned by the Nebula operator. The signed-in Telegram account must be able to open and interact with the bot. Bot-specific custom commands, web-app buttons, URL-only results, and human verification flows are not automatically bypassed; those may need a bot-specific adapter. MKV files can be streamed as bytes, but LG webOS browser codec/container support varies and MKV playback may require remuxing outside Nebula.

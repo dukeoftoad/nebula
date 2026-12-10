@@ -123,3 +123,8 @@ npm run build && npm start   # production check
 | Frequent buffering on 4K | Raise `STREAM_CHUNK_MB` (self-host), or host closer to the TV; Telegram DC speed varies by region |
 | 403 on stream URL | Token expired (>7 days) or `APP_SECRET` changed — reopen the sources list |
 | Vercel function cut at 300 s | Should not happen (chunks are 16 MB); if it does, lower `STREAM_CHUNK_MB` |
+
+
+### Telegram movie-search bot
+
+Optional: set `TELEGRAM_SEARCH_BOT` to the username of an existing movie-search bot, without the leading `@`. The same value can be configured in the app's Settings page when the deployment has writable storage or Postgres configured. The bot is contacted using the MTProto account in `TELEGRAM_SESSION`; no Bot API token is needed. The account must be able to open the bot and use its search workflow.

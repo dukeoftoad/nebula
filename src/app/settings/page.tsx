@@ -13,6 +13,8 @@ interface SettingsData {
   channels: string[];
   environmentChannels?: string[];
   canPersist: boolean;
+  searchBot?: string | null;
+  environmentSearchBot?: string | null;
 }
 
 interface ProbeResult {
@@ -44,6 +46,9 @@ export default function SettingsPage() {
   const [probing, setProbing] = useState(false);
   const [probeError, setProbeError] = useState<string | null>(null);
   const [probes, setProbes] = useState<ProbeResponse["probes"] | null>(null);
+  const [searchBotDraft, setSearchBotDraft] = useState("");
+  const [savingSearchBot, setSavingSearchBot] = useState(false);
+  const [searchBotNotice, setSearchBotNotice] = useState<Notice | null>(null);
 
   const loadSettings = useCallback(async () => {
     try {
@@ -84,6 +89,30 @@ export default function SettingsPage() {
       cancelled = true;
     };
   }, []);
+
+  useEffect(() => {
+    setSearchBotDraft(data?.searchBot ? "@" + data.searchBot.replace(/^@/, "") : "");
+  }, [data?.searchBot]);
+
+  async function saveSearchBot() {
+    setSavingSearchBot(true);
+    setSearchBotNotice(null);
+    try {
+      const res = await fetch("/api/settings", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action: "set-search-bot", bot: searchBotDraft.trim() }),
+      });
+      const body = (await res.json().catch(() => ({}))) as { searchBot?: string | null; error?: string };
+      if (!res.ok) throw new Error(body.error ?? "Could not save Telegram search bot.");
+      setData((current) => current ? { ...current, searchBot: body.searchBot ?? null } : current);
+      setSearchBotNotice({ kind: "success", text: body.searchBot ? "Telegram search bot saved." : "Telegram search bot cleared." });
+    } catch (err) {
+      setSearchBotNotice({ kind: "error", text: err instanceof Error ? err.message : "Could not save Telegram search bot." });
+    } finally {
+      setSavingSearchBot(false);
+    }
+  }
 
   async function runProbes() {
     setProbing(true);
@@ -264,6 +293,50 @@ export default function SettingsPage() {
                   </div>
                 ))}
               </div>
+            )}
+          </section>
+
+          <section className="rounded-xl border border-white/10 bg-[var(--nb-surface)] p-6">
+            <h2 className="mb-1 text-lg font-bold">Telegram movie search bot</h2>
+            <p className="mb-4 text-xs leading-relaxed text-white/55">
+              Optional. Enter the username of the existing movie-search bot (not its promotional channel).
+              Nebula sends the movie title from your signed-in Telegram user account, reads its reply buttons,
+              and requests the file you select. No bot token is needed.
+            </p>
+            {data.environmentSearchBot ? (
+              <p className="rounded-lg bg-white/5 p-3 text-sm text-white/75">
+                Using deployment setting <strong>@{data.environmentSearchBot}</strong>. Change TELEGRAM_SEARCH_BOT in your hosting environment to replace it.
+              </p>
+            ) : (
+              <div className="flex flex-wrap gap-2">
+                <input
+                  value={searchBotDraft}
+                  onChange={(e) => setSearchBotDraft(e.target.value)}
+                  placeholder="@YourMovieSearchBot"
+                  aria-label="Telegram movie search bot username"
+                  disabled={!data.canPersist || savingSearchBot}
+                  className="min-w-0 flex-1 rounded-lg border border-white/15 bg-[var(--nb-surface-2)] px-4 py-2.5 text-sm outline-none placeholder:text-white/25 focus:border-white/40 disabled:opacity-50"
+                />
+                <Focusable
+                  id="search-bot-save"
+                  onClick={() => void saveSearchBot()}
+                  disabled={!data.canPersist || savingSearchBot}
+                  className="rounded-lg bg-[var(--nb-accent)] px-5 py-2.5 text-sm font-bold hover:brightness-110 disabled:opacity-50"
+                >
+                  {savingSearchBot ? "Saving…" : "Save bot"}
+                </Focusable>
+              </div>
+            )}
+            {!data.canPersist && !data.environmentSearchBot && (
+              <p className="mt-3 text-xs text-amber-200/80">
+                This deployment is read-only. Set TELEGRAM_SEARCH_BOT in the deployment environment to configure the bot.
+              </p>
+            )}
+            {searchBotNotice && (
+              <p role={searchBotNotice.kind === "error" ? "alert" : "status"}
+                className={"mt-3 rounded-lg p-3 text-xs " + (searchBotNotice.kind === "error" ? "bg-rose-400/10 text-rose-200" : "bg-emerald-400/10 text-emerald-200")}>
+                {searchBotNotice.text}
+              </p>
             )}
           </section>
 
