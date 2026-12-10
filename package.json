@@ -10,7 +10,8 @@
     "test": "vitest",
     "test:run": "vitest run",
     "typecheck": "tsc --noEmit",
-    "session": "node scripts/generate-session.js"
+    "session": "node scripts/generate-session.js",
+    "check:tv": "node --check public/tv/app.js"
   },
   "dependencies": {
     "big-integer": "^1.6.52",
