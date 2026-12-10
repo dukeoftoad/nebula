@@ -31,6 +31,7 @@ import {
   getTelegramClient,
   isSessionInvalidatedError,
   resetTelegramClient,
+  telegramCache,
 } from "@/lib/telegram/client";
 import { streamChunkBytes, streamPartBytes } from "@/lib/env";
 import bigInt from "big-integer";
@@ -124,6 +125,8 @@ export async function GET(
 
   /* ---------------- TELEGRAM (MTProto) ---------------- */
   const url = new URL(req.url);
+  const tgCache = telegramCache();
+  const mkvKey = `${payload.ch ?? ""}:${payload.msg ?? ""}`;
 
   // 1) MKV Cluster-seek probe: returns { hdrEnd, fromByte, actualTime } for ?probe=1&t=...&dur=...
   if (url.searchParams.get("probe") === "1") {
@@ -133,7 +136,10 @@ export async function GET(
 
     try {
       const client = await getTelegramClient();
-      if (hdrEnd <= 0 || hdrEnd >= source.total) {
+      const cachedHdr = tgCache.mkvHeaders?.get(mkvKey);
+      if (cachedHdr && cachedHdr.exp > Date.now()) {
+        hdrEnd = cachedHdr.hdrEnd;
+      } else if (hdrEnd <= 0 || hdrEnd >= source.total) {
         const hdrChunks: Buffer[] = [];
         const hdrLimit = Math.min(131072, source.total);
         for await (const c of client.iterDownload(source.message!, {
@@ -150,6 +156,11 @@ export async function GET(
           return json({ error: "Could not locate MKV header boundary." }, { status: 422 });
         }
         hdrEnd = foundEnd;
+        tgCache.mkvHeaders?.set(mkvKey, {
+          hdrEnd,
+          buf: patchSegmentSizeUnknown(hdrBuf.subarray(0, hdrEnd)),
+          exp: Date.now() + 10 * 60 * 1000,
+        });
       }
 
       if (targetSec <= 1) {
@@ -170,8 +181,8 @@ export async function GET(
       })) {
         scanChunks.push(Buffer.from(c));
         const combined = Buffer.concat(scanChunks);
-        cluster = findMkvClusterInChunk(combined, scanStart);
-        if (cluster) break;
+        cluster = findMkvClusterInChunk(combined, scanStart, targetSec);
+        if (cluster && cluster.timeSec >= targetSec) break;
       }
       if (!cluster) {
         return json({ error: "Could not find a keyframe cluster near that time." }, { status: 422 });
@@ -227,21 +238,26 @@ export async function GET(
             // Part A: MKV Header [vStart .. min(vEnd, hdrEndParam - 1)]
             if (vStart < hdrEndParam) {
               const hdrEndByte = Math.min(vEnd, hdrEndParam - 1);
-              const hdrAligned = alignDown4096(vStart);
-              const hdrSkip = vStart - hdrAligned;
-              const hdrNeed = hdrEndByte - vStart + 1;
-              const hdrChunks: Buffer[] = [];
-              for await (const c of client.iterDownload(source.message!, {
-                offset: bigInt(hdrAligned),
-                limit: hdrNeed + hdrSkip,
-                requestSize: streamPartBytes(),
-                signal: req.signal,
-              })) {
-                hdrChunks.push(Buffer.from(c));
+              const cachedHdr = tgCache.mkvHeaders?.get(mkvKey);
+              if (cachedHdr && cachedHdr.exp > Date.now() && cachedHdr.hdrEnd === hdrEndParam) {
+                controller.enqueue(cachedHdr.buf.subarray(vStart, hdrEndByte + 1));
+              } else {
+                const hdrAligned = alignDown4096(vStart);
+                const hdrSkip = vStart - hdrAligned;
+                const hdrNeed = hdrEndByte - vStart + 1;
+                const hdrChunks: Buffer[] = [];
+                for await (const c of client.iterDownload(source.message!, {
+                  offset: bigInt(hdrAligned),
+                  limit: hdrNeed + hdrSkip,
+                  requestSize: streamPartBytes(),
+                  signal: req.signal,
+                })) {
+                  hdrChunks.push(Buffer.from(c));
+                }
+                let hdrSlice: Uint8Array = Buffer.concat(hdrChunks).subarray(hdrSkip, hdrSkip + hdrNeed);
+                if (vStart === 0) hdrSlice = patchSegmentSizeUnknown(hdrSlice);
+                controller.enqueue(hdrSlice);
               }
-              let hdrSlice: Uint8Array = Buffer.concat(hdrChunks).subarray(hdrSkip, hdrSkip + hdrNeed);
-              if (vStart === 0) hdrSlice = patchSegmentSizeUnknown(hdrSlice);
-              controller.enqueue(hdrSlice);
             }
 
             // Part B: Cluster Body [max(vStart, hdrEndParam) .. vEnd] -> [fromByteParam + ... ]

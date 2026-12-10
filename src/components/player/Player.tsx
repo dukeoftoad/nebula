@@ -168,6 +168,7 @@ export function Player({
   });
   const [osd, setOsd] = useState<string | null>(null);
   const retryPositionRef = useRef<number | null>(null);
+  const autoRetriesRef = useRef(0);
 
   const showOsd = useCallback((message: string) => {
     setOsd(message);
@@ -625,7 +626,11 @@ export function Player({
           applyGain(gain);
         }}
         onPause={() => setPlaying(false)}
-        onTimeUpdate={(e) => setCurrent(e.currentTarget.currentTime)}
+        onTimeUpdate={(e) => {
+          const t = e.currentTarget.currentTime;
+          setCurrent(t);
+          if (t > 3) autoRetriesRef.current = 0;
+        }}
         onProgress={(e) => {
           const v = e.currentTarget;
           if (v.buffered && v.buffered.length > 0) {
@@ -665,7 +670,6 @@ export function Player({
           setPlaying(false);
           if (!reachedRealEnd) {
             setEnded(false);
-            setError("The stream stopped before the full video arrived. Your position is saved. Retry playback or choose another source.");
             if (v.currentTime > 5 && Number.isFinite(v.duration)) {
               saveResume({
                 movieId,
@@ -677,6 +681,16 @@ export function Player({
                 updatedAt: Date.now(),
               });
             }
+            if (autoRetriesRef.current < 2 && v.currentTime > 2) {
+              autoRetriesRef.current += 1;
+              retryPositionRef.current = v.currentTime;
+              setError(null);
+              setBuffering(true);
+              setPlaybackAttempt((attempt) => attempt + 1);
+              showOsd("Reconnecting stream…");
+              return;
+            }
+            setError("The stream stopped before the full video arrived. Your position is saved. Retry playback or choose another source.");
             return;
           }
 

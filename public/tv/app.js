@@ -39,6 +39,8 @@
     bufferedEnd: 0,
     resumeAt: 0,
     lastSave: 0,
+    autoRetries: 0,
+    lastProgressAt: 0,
     ended: false,
     error: "",
     searchQuery: "",
@@ -55,6 +57,7 @@
   var osdTimer = null;
   var suggestTimer = null;
   var mkvSeekTimer = null;
+  var stallWatchTimer = null;
   var mkvSeekSeq = 0;
   var searchSeq = 0;
   var suggestSeq = 0;
@@ -734,6 +737,7 @@
   /* ── Video Lifecycle & Pro Player ── */
   function stopAndUnloadVideo() {
     if (progressTimer) { clearInterval(progressTimer); progressTimer = null; }
+    if (stallWatchTimer) { clearInterval(stallWatchTimer); stallWatchTimer = null; }
     if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; }
     if (osdTimer) { clearTimeout(osdTimer); osdTimer = null; }
     if (mkvSeekTimer) { clearTimeout(mkvSeekTimer); mkvSeekTimer = null; }
@@ -793,6 +797,8 @@
     state.mkvHeaderEnd = 0;
     state.bufferedEnd = 0;
     state.resumeAt = Number(position) || 0;
+    state.autoRetries = 0;
+    state.lastProgressAt = new Date().getTime();
     state.error = "";
     state.ended = false;
     state.speed = 1;
@@ -880,6 +886,7 @@
     });
     v.addEventListener("playing", function () {
       state.playing = true; state.buffering = false;
+      state.lastProgressAt = new Date().getTime();
       showBuffer(false); showPrompt(false);
       text("tv-player-status", "Now playing");
       updatePlayButton();
@@ -901,21 +908,36 @@
     });
     v.addEventListener("timeupdate", function () {
       state.current = state.seekOffset + (v.currentTime || 0);
+      state.lastProgressAt = new Date().getTime();
+      if ((v.currentTime || 0) > 3) state.autoRetries = 0;
       if (!state.totalDuration && isFinite(v.duration) && v.duration > 0) state.totalDuration = v.duration;
       state.duration = state.totalDuration || v.duration || state.duration;
       updateTime();
       if (new Date().getTime() - state.lastSave > 5000) saveResume();
     });
     v.addEventListener("ended", function () {
-      var remaining = v.duration - v.currentTime;
-      var completionMargin = Math.max(3, Math.min(8, (v.duration || 0) * 0.01));
-      var reachedRealEnd = isFinite(v.duration) && v.duration > 0 && remaining <= completionMargin;
+      var totalDur = state.totalDuration || v.duration || 0;
+      var actualPos = state.seekOffset + (v.currentTime || 0);
+      var remaining = totalDur - actualPos;
+      var completionMargin = Math.max(3, Math.min(8, totalDur * 0.01));
+      var reachedRealEnd = isFinite(totalDur) && totalDur > 60 && remaining <= completionMargin;
       state.playing = false;
       if (!reachedRealEnd) {
         state.ended = false;
-        state.resumeAt = Math.max(0, v.currentTime || state.current);
-        state.error = "The stream stopped before the full video arrived. Your position is saved. Retry playback or choose another source.";
+        state.resumeAt = Math.max(0, actualPos);
         saveResume();
+        if (state.autoRetries < 2 && state.resumeAt > 2) {
+          state.autoRetries += 1;
+          showOsd("Reconnecting stream…");
+          text("tv-player-status", "Reconnecting stream at " + clock(state.resumeAt) + "…");
+          if (state.seekOffset > 0 || (v.seekable && v.seekable.length === 0)) {
+            seekMkvTo(state.resumeAt);
+          } else {
+            retryPlayback();
+          }
+          return;
+        }
+        state.error = "The stream stopped before the full video arrived. Your position is saved. Retry playback or choose another source.";
         showBuffer(false);
         text("tv-player-status", state.error);
         showPrompt(true);
@@ -948,6 +970,24 @@
     setTimeout(refreshTracks, 700);
     if (progressTimer) clearInterval(progressTimer);
     progressTimer = setInterval(refreshTracks, 2500);
+    if (stallWatchTimer) clearInterval(stallWatchTimer);
+    stallWatchTimer = setInterval(function () {
+      if (!currentVideo || state.view !== "player" || state.modal || state.ended || state.error) return;
+      if (!currentVideo.paused && state.buffering && state.lastProgressAt > 0) {
+        var stalledMs = new Date().getTime() - state.lastProgressAt;
+        if (stalledMs > 12000 && state.autoRetries < 2) {
+          var pos = state.seekOffset + (currentVideo.currentTime || 0);
+          state.autoRetries += 1;
+          state.lastProgressAt = new Date().getTime();
+          showOsd("Recovering stream…");
+          if (state.seekOffset > 0 || (currentVideo.seekable && currentVideo.seekable.length === 0)) {
+            seekMkvTo(pos);
+          } else {
+            retryPlayback();
+          }
+        }
+      }
+    }, 3000);
   }
 
   function text(id, value) { var el = document.getElementById(id); if (el) el.textContent = value; }
@@ -1077,7 +1117,7 @@
       text("tv-player-status", lbl);
       showOsd(lbl);
       if (mkvSeekTimer) clearTimeout(mkvSeekTimer);
-      mkvSeekTimer = setTimeout(function () { seekMkvTo(mkvTarget); }, 450);
+      mkvSeekTimer = setTimeout(function () { seekMkvTo(mkvTarget); }, 250);
       showControls();
       return;
     }

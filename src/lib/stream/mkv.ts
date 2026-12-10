@@ -84,14 +84,18 @@ export function findMkvHeaderEnd(buf: Buffer): number | null {
 }
 
 /**
- * Scan a chunk at `baseOffset` for a valid MKV Cluster and return its byte offset
- * and timestamp in seconds.
+ * Scan a chunk at `baseOffset` for valid MKV Clusters and return the Cluster
+ * whose timestamp is closest to `targetSec` (or the first Cluster if `targetSec <= 0`).
  */
 export function findMkvClusterInChunk(
   buf: Buffer,
   baseOffset: number,
+  targetSec = 0,
   timecodeScaleNs = 1_000_000
 ): { offset: number; timeSec: number } | null {
+  let best: { offset: number; timeSec: number } | null = null;
+  let bestDiff = Infinity;
+
   for (let i = 0; i <= buf.length - 12; i += 1) {
     if (
       buf[i] === CLUSTER_ID[0] &&
@@ -102,11 +106,19 @@ export function findMkvClusterInChunk(
       const tc = parseClusterTimecode(buf, i);
       if (tc !== null) {
         const timeSec = (tc * timecodeScaleNs) / 1_000_000_000;
-        return { offset: baseOffset + i, timeSec };
+        const candidate = { offset: baseOffset + i, timeSec };
+        if (targetSec <= 0) return candidate;
+        const diff = Math.abs(timeSec - targetSec);
+        if (diff < bestDiff) {
+          bestDiff = diff;
+          best = candidate;
+        }
+        // Clusters are chronological; once we pass targetSec, the closest is already found.
+        if (timeSec >= targetSec) return best;
       }
     }
   }
-  return null;
+  return best;
 }
 
 /**

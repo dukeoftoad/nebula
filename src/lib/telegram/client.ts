@@ -33,6 +33,7 @@ interface Cache {
   entities?: Map<string, { entity: unknown; exp: number }>;
   messages?: Map<string, { message: unknown; exp: number }>;
   sources?: Map<string, CachedSources>;
+  mkvHeaders?: Map<string, { hdrEnd: number; buf: Uint8Array; exp: number }>;
 }
 
 const g = globalThis as unknown as { __nbTg?: Cache };
@@ -40,6 +41,7 @@ const cache: Cache = (g.__nbTg ??= {
   entities: new Map(),
   messages: new Map(),
   sources: new Map(),
+  mkvHeaders: new Map(),
 });
 
 export function isSessionInvalidatedError(err: unknown): boolean {
