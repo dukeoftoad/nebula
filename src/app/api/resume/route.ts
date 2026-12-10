@@ -1,5 +1,6 @@
 import { NextRequest } from "next/server";
 import { json, guard } from "@/lib/api";
+export { corsOptions as OPTIONS } from "@/lib/api";
 import { isDatabaseConfigured } from "@/lib/env";
 import { ensureSchema } from "@/lib/db";
 import type { ResumeEntry } from "@/lib/types";

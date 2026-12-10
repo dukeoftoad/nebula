@@ -1,4 +1,5 @@
 import { json, guard } from "@/lib/api";
+export { corsOptions as OPTIONS } from "@/lib/api";
 import { isTelegramConfigured } from "@/lib/env";
 import { selectTelegramBotResult } from "@/lib/telegram/bot-search";
 import {

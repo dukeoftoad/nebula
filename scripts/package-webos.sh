@@ -1,23 +1,23 @@
 #!/usr/bin/env bash
 # ============================================================
-# Build the Nebula hosted web-app IPK for LG webOS TVs.
+# Build the self-contained Nebula webOS TV IPK for LG TVs.
+#
+# Bundles public/tv/* directly inside the IPK so TV UI updates
+# install straight to the TV without needing a Vercel redeploy.
 #
 #   ./scripts/package-webos.sh https://your-nebula-host.example
-#
-# Requirements (only for packaging, not for running Nebula):
-#   npm i -g @webos-tools/cli     (community CLI; or LG's ares-cli)
-#   webOS TV with Developer Mode enabled — see docs/WEBOS.md
+#   ./scripts/package-webos.sh http://192.168.29.100:3000
 # ============================================================
 set -euo pipefail
 
 URL="${1:?Usage: package-webos.sh <https://your-nebula-host>}"
 URL="${URL%/}"
-TV_URL="${URL}/tv/"
 
 case "$URL" in
-  https://*) ;;
-  *) echo "Use your public HTTPS Nebula URL (for example https://nebula.example.com)." >&2; exit 1 ;;
+  https://* | http://localhost* | http://127.* | http://192.168.* | http://10.* | http://172.*) ;;
+  *) echo "Use your public HTTPS Nebula URL or a local LAN http:// URL." >&2; exit 1 ;;
 esac
+
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="$ROOT/webos/build"
 APP="$OUT/nebula-hosted-app"
@@ -29,11 +29,17 @@ command -v ares-package >/dev/null || {
 
 rm -rf "$OUT"; mkdir -p "$APP"
 cp "$ROOT/webos/hosted-app/appinfo.json" "$APP/"
-sed "s|__NEBULA_URL__|$TV_URL|g" "$ROOT/webos/hosted-app/index.html" > "$APP/index.html"
+cp "$ROOT/public/tv/app.css" "$APP/app.css"
+cp "$ROOT/public/tv/app.js" "$APP/app.js"
+sed \
+  -e "s|__NEBULA_URL__|$URL|g" \
+  -e 's|href="/tv/app.css"|href="app.css"|g' \
+  -e 's|src="/tv/app.js"|src="app.js"|g' \
+  "$ROOT/public/tv/index.html" > "$APP/index.html"
 cp "$ROOT/public/webos/icons/icon-80.png" "$APP/icon.png"
 cp "$ROOT/public/webos/icons/large-icon-130.png" "$APP/largeIcon.png"
 
-echo "Packaging installed Nebula TV app. It will launch: $TV_URL"
+echo "Packaging self-contained Nebula TV IPK (default API: $URL)"
 (cd "$OUT" && ares-package "nebula-hosted-app")
 echo
 echo "Done. IPK is in $OUT. Install with:"

@@ -2,6 +2,7 @@
  * Resolves a catalog movie into playable Telegram and demo media sources.
  */
 import { json, guard } from "@/lib/api";
+export { corsOptions as OPTIONS } from "@/lib/api";
 import { isDemoMode, isTelegramConfigured } from "@/lib/env";
 import { getChannelsAsync, getTelegramSearchBotAsync } from "@/lib/settings";
 import { findMovieSources } from "@/lib/telegram/discovery";

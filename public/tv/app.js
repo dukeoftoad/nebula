@@ -1,7 +1,14 @@
 (function () {
   "use strict";
 
-  var API = (window.NEBULA_API_BASE || window.location.origin).replace(/\/$/, "");
+  function resolveApiBase() {
+    var saved = "";
+    try { saved = localStorage.getItem("nebula-tv-api-base") || ""; } catch (e) {}
+    var base = saved || window.NEBULA_API_BASE || window.location.origin;
+    if (!base || base.indexOf("__NEBULA_URL__") === 0) return "";
+    return String(base).replace(/\/$/, "");
+  }
+  var API = resolveApiBase();
   var root;
   var state = {
     view: "home",
@@ -64,7 +71,7 @@
       done(status, data);
     }
     xhr.open(method, API + path, true);
-    xhr.withCredentials = true;
+    xhr.withCredentials = window.location.protocol !== "file:";
     xhr.timeout = 55000;
     xhr.setRequestHeader("Accept", "application/json");
     if (body !== null && body !== undefined) xhr.setRequestHeader("Content-Type", "application/json");
@@ -101,7 +108,9 @@
   }
   function imageUrl(value) {
     var v = String(value || "");
-    return /^https:\/\//i.test(v) || v.indexOf("/demo/") === 0 ? esc(v) : "";
+    if (/^https?:\/\//i.test(v)) return esc(v);
+    if (v.indexOf("/demo/") === 0 && API) return esc(API + v);
+    return "";
   }
   function clock(value) {
     var n = Math.max(0, Math.floor(Number(value) || 0));
@@ -288,6 +297,7 @@
       '<button type="button" data-action="home" class="' + (active === "home" ? "active" : "") + '">Home</button>' +
       '<button type="button" data-action="search-view" class="' + (active === "search" ? "active" : "") + '">Search</button>' +
       '<button type="button" data-action="watchlist-view" class="' + (active === "watchlist" ? "active" : "") + '">My List</button>' +
+      '<button type="button" data-action="settings-view" class="' + (active === "settings" ? "active" : "") + '">Settings</button>' +
       '</nav><div class="top-status" id="tv-top-clock">' + esc(formatWallTime(new Date())) + '</div></header>';
   }
 
@@ -340,6 +350,35 @@
     html += '</div>';
     root.innerHTML = html;
     focusFirst(".hero-actions .tv-btn, .movie-card");
+  }
+
+  /* ── Settings View ── */
+  function renderSettings(noticeMsg) {
+    var modeLabel = window.location.protocol === "file:" ? "Bundled webOS IPK (Offline UI)" : "Hosted Web (/tv/)";
+    var html = header("settings") + '<div class="section-heading">TV Settings</div>' +
+      '<div class="settings-wrap">' +
+      (noticeMsg ? '<div class="notice">' + esc(noticeMsg) + '</div>' : '') +
+      '<div class="settings-card">' +
+      '<h3>Backend Server URL</h3>' +
+      '<p class="modal-caption">Point Nebula TV to your Vercel deployment (https://…) or a local WiFi server (http://192.168.x.x:3000).</p>' +
+      '<form id="tv-server-form" class="search-bar" style="margin:12px 0 14px">' +
+      '<input id="tv-server-input" type="text" placeholder="https://nebula-acme-606f.vercel.app" value="' + esc(API) + '" autocomplete="off">' +
+      '<button class="tv-btn primary" type="submit">Save &amp; Connect</button>' +
+      '</form>' +
+      '<div class="chip-row">' +
+      button("reset-server-url", "Reset to Default") +
+      '<span class="detail-pill" style="margin-left:10px">' + esc(modeLabel) + '</span>' +
+      '</div></div>' +
+      '<div class="settings-card">' +
+      '<h3>Local TV Data</h3>' +
+      '<p class="modal-caption">Manage search history, My List, and Continue Watching stored on this TV.</p>' +
+      '<div class="chip-row">' +
+      button("clear-history-settings", "Clear Search History") +
+      button("clear-watchlist", "Clear My List") +
+      button("clear-resume-all", "Clear Continue Watching") +
+      '</div></div></div>';
+    root.innerHTML = html;
+    focusFirst("#tv-server-input, .settings-card .tv-btn");
   }
 
   /* ── Watchlist View ── */
@@ -1256,7 +1295,7 @@
       return;
     }
     if (state.view === "player") { exitPlayer(); return; }
-    if (state.view === "detail" || state.view === "search" || state.view === "watchlist") {
+    if (state.view === "detail" || state.view === "search" || state.view === "watchlist" || state.view === "settings") {
       state.view = "home";
       renderHome();
       return;
@@ -1272,10 +1311,16 @@
     var pin = document.getElementById("tv-pin"); if (pin) pin.focus();
   }
   function loadCatalog() {
+    if (!API) {
+      state.view = "settings";
+      renderSettings("No Backend Server URL is configured. Enter your Nebula URL below.");
+      return;
+    }
     request("GET", "/api/catalog", null, function (status, data) {
       if (status === 401) { state.pinRequired = true; renderPin(); return; }
       if (status !== 200) {
-        root.innerHTML = '<div class="boot-screen"><div class="brand-mark">N</div><div class="boot-title">NEBULA</div><div class="notice error">' + esc(data.error || "Nebula could not connect to its library.") + '</div>' + button("retry", "Try again", "primary") + '</div>';
+        root.innerHTML = '<div class="boot-screen"><div class="brand-mark">N</div><div class="boot-title">NEBULA</div><div class="notice error">' + esc(data.error || "Nebula could not connect to its library.") + '</div>' +
+          '<div class="chip-row">' + button("retry", "Try again", "primary") + button("settings-view", "Server Settings") + '</div></div>';
         focusFirst();
         return;
       }
@@ -1306,6 +1351,26 @@
       renderSearch(true);
     }
     else if (action === "watchlist-view") { state.view = "watchlist"; state.modal = ""; pushNavState(); renderWatchlist(); }
+    else if (action === "settings-view") { state.view = "settings"; state.modal = ""; pushNavState(); renderSettings(""); }
+    else if (action === "reset-server-url") {
+      safeDel("nebula-tv-api-base");
+      API = resolveApiBase();
+      loadCatalog();
+    }
+    else if (action === "clear-history-settings") {
+      clearSearchHistory();
+      renderSettings("Search history cleared.");
+    }
+    else if (action === "clear-watchlist") {
+      safeDel("nebula-tv-watchlist");
+      renderSettings("My List cleared.");
+    }
+    else if (action === "clear-resume-all") {
+      var rIds = safeGet("nebula-tv-resume-index", []);
+      for (var ri = 0; ri < rIds.length; ri += 1) safeDel("nebula-tv-resume-" + rIds[ri]);
+      safeDel("nebula-tv-resume-index");
+      renderSettings("Continue Watching cleared.");
+    }
     else if (action === "open-movie") { pushNavState(); openMovie(id); }
     else if (action === "find-sources") openSources(false);
     else if (action === "find-sources-fresh") openSources(true);
@@ -1434,6 +1499,17 @@
         event.preventDefault();
         var input = document.getElementById("tv-search-input");
         if (input && input.value.trim()) doSearch(input.value.trim(), false);
+      } else if (event.target && event.target.id === "tv-server-form") {
+        event.preventDefault();
+        var srv = document.getElementById("tv-server-input");
+        var nextUrl = srv ? srv.value.trim().replace(/\/$/, "") : "";
+        if (/^https?:\/\//i.test(nextUrl)) {
+          try { localStorage.setItem("nebula-tv-api-base", nextUrl); } catch (e) {}
+          API = nextUrl;
+          loadCatalog();
+        } else {
+          renderSettings("Please enter a valid http:// or https:// server URL.");
+        }
       }
     });
     window.addEventListener("popstate", function () {

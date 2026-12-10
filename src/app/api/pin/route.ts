@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { json } from "@/lib/api";
+export { corsOptions as OPTIONS } from "@/lib/api";
 import { checkPin, isPinEnabled, AUTH_COOKIE, authCookieValue } from "@/lib/auth";
 import { rateLimit, clientIp } from "@/lib/ratelimit";
 

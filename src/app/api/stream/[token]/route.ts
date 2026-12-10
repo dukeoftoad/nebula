@@ -19,7 +19,8 @@
  * browser fetches follow-up ranges.
  */
 import { NextRequest } from "next/server";
-import { json, guard } from "@/lib/api";
+import { json, guard, CORS_HEADERS } from "@/lib/api";
+export { corsOptions as OPTIONS } from "@/lib/api";
 import { verifyToken } from "@/lib/stream/tokens";
 import { planRange, alignDown4096 } from "@/lib/stream/range";
 import { iteratorToStream } from "@/lib/stream/pipe";
@@ -44,6 +45,7 @@ function baseHeaders(total: number, mime: string): Record<string, string> {
     "Content-Type": mime || "video/mp4",
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
+    ...CORS_HEADERS,
   };
 }
 
