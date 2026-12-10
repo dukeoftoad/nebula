@@ -11,6 +11,13 @@
 set -euo pipefail
 
 URL="${1:?Usage: package-webos.sh <https://your-nebula-host>}"
+URL="${URL%/}"
+TV_URL="${URL}/tv/"
+
+case "$URL" in
+  https://*) ;;
+  *) echo "Use your public HTTPS Nebula URL (for example https://nebula.example.com)." >&2; exit 1 ;;
+esac
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="$ROOT/webos/build"
 APP="$OUT/nebula-hosted-app"
@@ -22,11 +29,11 @@ command -v ares-package >/dev/null || {
 
 rm -rf "$OUT"; mkdir -p "$APP"
 cp "$ROOT/webos/hosted-app/appinfo.json" "$APP/"
-sed "s|__NEBULA_URL__|$URL|g" "$ROOT/webos/hosted-app/index.html" > "$APP/index.html"
+sed "s|__NEBULA_URL__|$TV_URL|g" "$ROOT/webos/hosted-app/index.html" > "$APP/index.html"
 cp "$ROOT/public/webos/icons/icon-80.png" "$APP/icon.png"
 cp "$ROOT/public/webos/icons/large-icon-130.png" "$APP/largeIcon.png"
 
-echo "Packaging hosted web app pointing at: $URL"
+echo "Packaging installed Nebula TV app. It will launch: $TV_URL"
 (cd "$OUT" && ares-package "nebula-hosted-app")
 echo
 echo "Done. IPK is in $OUT. Install with:"
