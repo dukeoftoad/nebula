@@ -57,7 +57,7 @@ export function GenreClient({
       ) : (
         <p className="px-[4vw] text-sm text-white/55">No movies are available in this genre right now.</p>
       )}
-      {error && (
+      {error ? (
         <div className="mx-[4vw] mt-5 rounded-lg border border-rose-400/25 bg-rose-400/10 p-4" role="alert">
           <p className="mb-3 text-sm text-rose-200">{error}</p>
           <Focusable
@@ -66,11 +66,12 @@ export function GenreClient({
             disabled={loading}
             className="rounded-md bg-white/10 px-4 py-2 text-sm font-bold hover:bg-white/20 disabled:opacity-50"
           >
-            Try again
+            {loading ? "Retrying…" : "Try again"}
           </Focusable>
         </div>
+      ) : (
+        <LoadMoreButton id="genre-more" onClick={loadMore} loading={loading} done={!hasMore} />
       )}
-      <LoadMoreButton id="genre-more" onClick={loadMore} loading={loading} done={!hasMore} />
     </div>
   );
 }
