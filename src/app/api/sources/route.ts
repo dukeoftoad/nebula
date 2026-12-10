@@ -52,7 +52,7 @@ export async function GET(req: Request) {
     );
   }
   if (searchBot) {
-    const botQuery = year ? \`\${title} \${year}\` : title;
+    const botQuery = year ? `${title} ${year}` : title;
     jobs.push(
       searchWithTelegramBot(botQuery)
         .then((sources) => ({ sources }))

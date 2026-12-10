@@ -17,7 +17,7 @@ export async function resolveSource(payload: StreamPayload): Promise<ResolvedSou
   }
   if (!payload.ch || typeof payload.msg !== "number") throw new SourceUnavailableError("Malformed telegram token");
   const client = await getTelegramClient();
-  const cacheKey = \`\${payload.ch}:\${payload.msg}\`;
+  const cacheKey = `${payload.ch}:${payload.msg}`;
   const cache = telegramCache();
   const hit = cache.messages?.get(cacheKey);
   let message: Api.Message;

@@ -49,7 +49,7 @@ export async function getChannelsAsync(): Promise<string[]> {
     try {
       const sql = await ensureSchema();
       if (sql) {
-        const rows = await sql<{ channel: string }[]>\`SELECT channel FROM nebula_channels ORDER BY created_at ASC\`;
+        const rows = await sql<{ channel: string }[]>`SELECT channel FROM nebula_channels ORDER BY created_at ASC`;
         return mergeChannels(env, rows.map((r) => r.channel));
       }
     } catch (err) { console.error("[nebula] DB getChannelsAsync failed, falling back:", err); }
@@ -63,7 +63,7 @@ export async function getTelegramSearchBotAsync(): Promise<string | null> {
     try {
       const sql = await ensureSchema();
       if (sql) {
-        const rows = await sql<{ value: string }[]>\`SELECT value FROM nebula_app_settings WHERE key = 'telegram_search_bot' LIMIT 1\`;
+        const rows = await sql<{ value: string }[]>`SELECT value FROM nebula_app_settings WHERE key = 'telegram_search_bot' LIMIT 1`;
         if (rows[0]?.value) return rows[0].value;
       }
     } catch (err) { console.error("[nebula] DB getTelegramSearchBotAsync failed, falling back:", err); }
@@ -76,9 +76,9 @@ export async function setTelegramSearchBotAsync(bot: string | null): Promise<boo
     const sql = await ensureSchema();
     if (!sql) return false;
     if (bot) {
-      await sql\`INSERT INTO nebula_app_settings (key, value) VALUES ('telegram_search_bot', \${bot}) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value\`;
+      await sql`INSERT INTO nebula_app_settings (key, value) VALUES ('telegram_search_bot', ${bot}) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
     } else {
-      await sql\`DELETE FROM nebula_app_settings WHERE key = 'telegram_search_bot'\`;
+      await sql`DELETE FROM nebula_app_settings WHERE key = 'telegram_search_bot'`;
     }
     return true;
   }
@@ -96,7 +96,7 @@ export async function addChannelAsync(channel: string): Promise<boolean> {
   if (isDatabaseConfigured()) {
     const sql = await ensureSchema(); if (!sql) return false;
     const normalized = channel.trim().replace(/^@/, "");
-    await sql\`INSERT INTO nebula_channels (channel) VALUES (\${normalized}) ON CONFLICT (channel) DO NOTHING\`;
+    await sql`INSERT INTO nebula_channels (channel) VALUES (${normalized}) ON CONFLICT (channel) DO NOTHING`;
     return true;
   }
   return addChannel(channel);
@@ -111,7 +111,7 @@ export async function removeChannelAsync(channel: string): Promise<boolean> {
   if (isDatabaseConfigured()) {
     const sql = await ensureSchema(); if (!sql) return false;
     const normalized = channel.trim().replace(/^@/, "");
-    await sql\`DELETE FROM nebula_channels WHERE LOWER(channel) = LOWER(\${normalized})\`;
+    await sql`DELETE FROM nebula_channels WHERE LOWER(channel) = LOWER(${normalized})`;
     return true;
   }
   return removeChannel(channel);
