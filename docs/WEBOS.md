@@ -1,78 +1,82 @@
-# LG webOS setup guide
+# Nebula on LG webOS
 
-Two supported deployment styles. **Start with the browser**; add the native
-icon later if you want it on the home screen.
+Nebula has a dedicated **TV interface** at `/tv/`. It is separate from the
+Next.js desktop/mobile frontend and is written for older webOS browser engines,
+including Chromium 53 on webOS TV 4.x. The TV client uses the existing Vercel
+API for catalog, search, Telegram source discovery, PIN authentication and
+range-based playback.
 
----
+The recommended way to use Nebula on your LG TV is to install the webOS app
+package (`.ipk`). The installed app launches the dedicated TV interface
+directly, rather than opening the full desktop/mobile site.
 
-## Option 1 — webOS browser (recommended, zero tooling)
+## 1. Deploy the Nebula backend
 
-1. Deploy Nebula (see docs/DEPLOYMENT.md) so it's reachable from your TV —
-   LAN (`http://192.168.x.x:3000`) or HTTPS (`https://tv.example.com`).
-2. On the TV: open the **web browser app**, enter the URL.
-3. Bookmark it / add to favorites for one-press launch.
+Deploy the repository to Vercel and make sure the existing Telegram and
+catalog environment variables are configured. The TV client uses the same
+deployment origin for its API calls; no additional backend service is needed.
 
-**Remote behavior in the browser** (verified against LG's developer docs):
+You can preview the TV interface from any modern browser at:
 
-| Input | Effect |
-| --- | --- |
-| Magic Remote D-pad | Arrow keys → Nebula's spatial navigation |
-| OK button | Enter/click → activates the focused card or button |
-| Back button | Browser history back → exits player/overlays (every page is a history entry) |
-| Pointer (shake remote) | Mouse hover → focuses elements; the search field opens the on-screen keyboard |
-| Number/color keys | Unused |
+`https://YOUR-NEBULA-DOMAIN/tv/`
 
-**Notes:**
-- The app is a normal web page — the browser's own Back/URL bar remain.
-- Older UM-series TVs can run webOS 4.x with Chromium 53. Nebula's current
-  Tailwind 4 build is not compatible with that browser (Tailwind 4 requires
-  Chrome 111+). The app now uses Tailwind 3.4 and a legacy PostCSS build to
-  restore the base layout on older browsers. Some newer CSS features still
-  need device testing; use the actual TV for final validation.
-- LG's official web-engine table lists Chromium 53 for webOS TV 4.x:
-  https://webostv.developer.lge.com/develop/specifications/web-api-and-web-engine
+## 2. Build the installable webOS app
 
-## Option 2 — Hosted web app (home-screen icon, IPK)
-
-A thin shell that lives on the TV and redirects to your deployment. Requires
-**Developer Mode** (free, per-session) on the TV.
-
-### 1. Enable Developer Mode on the TV
-
-1. LG Content Store → install **Developer Mode** app → sign in with an LG
-   Developer account (create at webostv.developer.lge.com)
-2. Enable Dev Mode (TV reboots; session lasts ~50 h — extend from the phone
-   app or re-enable later)
-
-### 2. Package and install
-
-On your computer:
+The packaging script creates an IPK whose launch screen forwards to the
+dedicated `/tv/` interface on your deployment.
 
 ```bash
-npm i -g @webos-tools/cli          # community ares CLI (LG's ares-cli also works)
-./scripts/package-webos.sh https://tv.example.com
-
-# connect to the TV (Dev Mode app shows the TV name; passphrase prompt appears
-# on first pairing):
-ares-setup-device                  # add device, host: <TV-ip>:9922, user: prisoner
-ares-install --device <device> webos/build/*.ipk
-ares-launch --device <device> com.nebula.tv
+npm i -g @webos-tools/cli
+./scripts/package-webos.sh https://YOUR-NEBULA-DOMAIN
 ```
 
-The IPK is a redirect shell (verified approach for hosted web apps per LG
-docs) — updates to Nebula appear instantly without re-packaging, because the
-shell always points at your server.
+The package is written to `webos/build/*.ipk`. Use your deployment's root
+URL, without adding `/tv`; the script adds that path automatically.
 
-### 3. What you get
+## 3. Install on the LG TV
 
-- A "Nebula" icon on the home screen
-- Fullscreen without the browser chrome
-- `Escape`/`Back` behave like in-browser (461 handled by the app + system)
+1. Open the LG Content Store and install **Developer Mode**.
+2. Sign in with an LG Developer account and enable Developer Mode.
+3. From a machine on the same home network, register the TV with
+   `ares-setup-device` (the TV's Developer Mode app shows its IP address
+   and passphrase).
+4. Install and launch Nebula:
 
-### Sideload vs LG Content Store
+```bash
+ares-install --device <device-name> webos/build/*.ipk
+ares-launch --device <device-name> com.nebula.tv
+```
 
-Retail TVs cannot install arbitrary IPKs without Dev Mode. Distributing via
-the LG Seller Store requires LG review — unnecessary for a personal app.
+Developer Mode is intended for development and can expire; follow the TV's
+Developer Mode app prompts to renew it. Public distribution through LG's
+Seller Lounge requires LG review.
+
+## 4. TV interface and remote controls
+
+- Home and Search are designed for the Magic Remote and D-pad.
+- Movie details show metadata and available Telegram files.
+- The player has seek, play/pause, playback speed, audio/subtitle controls
+  when the browser exposes those tracks, source switching and resume.
+- Press the TV Back key to close a selector, return to movie details, or exit
+  the player.
+- The page is tuned for a 10-foot viewing distance and a 1280×720 baseline,
+  and scales up for 1080p/4K displays.
+
+The web app can also be previewed in the TV browser at `/tv/`, but the
+installed IPK is the intended daily-use entry point.
+
+## Compatibility notes
+
+LG documents Chromium 53 for webOS TV 4.x. Next.js 16's supported browser
+baseline is Chrome 111+, so the normal desktop/mobile frontend is not the
+right runtime for this TV. The dedicated TV page avoids the Next.js client
+runtime and uses an ES5-compatible JavaScript client, conservative CSS and
+XMLHttpRequest calls to the existing server APIs.
+
+Official platform references:
+- [LG webOS web engine and API compatibility](https://webostv.developer.lge.com/develop/specifications/web-api-and-web-engine)
+- [Build your first webOS TV app](https://webostv.developer.lge.com/develop/getting-started/build-your-first-web-app)
+- [LG developer workflow and device testing](https://webostv.developer.lge.com/develop/getting-started/developer-workflow)
 
 ## Switching embedded audio tracks
 
