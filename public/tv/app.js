@@ -405,7 +405,7 @@
     }
     el.innerHTML = button(state.ended ? "resume-play" : "resume-play", label || (state.ended ? "↻ &nbsp; Watch again" : "▶ &nbsp; Start playback"), "primary");
   }
-  function updatePlayButton() { var el = document.querySelector(\'[data-action="toggle-play"]\'); if (el) { var label = state.playing ? "PAUSE" : "PLAY"; el.textContent = label; el.setAttribute("aria-label", state.playing ? "Pause playback" : "Play playback"); el.setAttribute("title", state.playing ? "Pause playback" : "Play playback"); } }
+  function updatePlayButton() { var el = document.querySelector('[data-action="toggle-play"]'); if (el) { var label = state.playing ? "PAUSE" : "PLAY"; el.textContent = label; el.setAttribute("aria-label", state.playing ? "Pause playback" : "Play playback"); el.setAttribute("title", state.playing ? "Pause playback" : "Play playback"); } }
   function updateTime() {
     var fill = document.getElementById("tv-seek-fill");
     if (fill) fill.style.width = (state.duration > 0 ? Math.min(100, state.current / state.duration * 100) : 0) + "%";
