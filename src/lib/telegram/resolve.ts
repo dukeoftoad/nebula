@@ -5,7 +5,7 @@ import { Api } from "teleproto";
 import type { StreamPayload } from "@/lib/stream/tokens";
 import { getTelegramClient, telegramCache } from "@/lib/telegram/client";
 import { getEntity } from "@/lib/telegram/discovery";
-const MESSAGE_TTL_MS = 45 * 1000;
+const MESSAGE_TTL_MS = 10 * 60 * 1000;
 export interface ResolvedSource {
   kind: "remote" | "telegram"; url?: string; message?: Api.Message; total: number; mime: string; fileName: string;
 }

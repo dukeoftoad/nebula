@@ -35,13 +35,13 @@ export function telegramRawChannels(): string[] {
 }
 export function tmdbLanguage(): string { return process.env.TMDB_LANGUAGE?.trim() || "en-US"; }
 export function streamChunkBytes(): number {
-  const mb = Number(process.env.STREAM_CHUNK_MB ?? "16");
-  const clamped = Number.isFinite(mb) ? Math.min(128, Math.max(1, mb)) : 16;
+  const mb = Number(process.env.STREAM_CHUNK_MB ?? "24");
+  const clamped = Number.isFinite(mb) ? Math.min(128, Math.max(1, mb)) : 24;
   return Math.floor(clamped * 1024 * 1024);
 }
 export function streamPartBytes(): number {
-  const kb = Number(process.env.STREAM_PART_KB ?? "512");
-  const clamped = Number.isFinite(kb) ? Math.min(1024, Math.max(64, kb)) : 512;
+  const kb = Number(process.env.STREAM_PART_KB ?? "1024");
+  const clamped = Number.isFinite(kb) ? Math.min(1024, Math.max(64, kb)) : 1024;
   return clamped * 1024;
 }
 export function rateLimits(): { api: number; stream: number } {

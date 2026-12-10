@@ -11,7 +11,13 @@ import bigInt from "big-integer";
 import type { MediaSource } from "@/lib/types";
 import { signToken } from "@/lib/stream/tokens";
 import { parseFileName, titleMatchScore, yearBonus } from "@/lib/normalize";
-import { getTelegramClient, telegramCache } from "@/lib/telegram/client";
+import {
+  formatTelegramError,
+  getTelegramClient,
+  isSessionInvalidatedError,
+  resetTelegramClient,
+  telegramCache,
+} from "@/lib/telegram/client";
 import { getChannelsAsync } from "@/lib/settings";
 
 const ENTITY_TTL_MS = 10 * 60 * 1000;
@@ -89,31 +95,34 @@ export async function findMovieSources(
   const errors: string[] = [];
   const candidates: { doc: VideoDoc; channel: string; score: number }[] = [];
 
-  await Promise.all(
-    channels.map(async (channel) => {
-      try {
-        const entity = (await getEntity(channel)) as Parameters<typeof client.iterMessages>[0];
-        for await (const message of client.iterMessages(entity, {
-          search: title,
-          limit: SEARCH_LIMIT,
-          filter: new Api.InputMessagesFilterVideo(),
-        })) {
-          const doc = extractVideoDoc(message);
-          if (!doc) continue;
-          const parsed = parseFileName(doc.fileName);
-          const score =
-            titleMatchScore(parsed.title, title) +
-            yearBonus(parsed.year, year) +
-            (doc.height != null ? (doc.height >= 2000 ? 0.1 : 0) : 0);
-          if (score < 0.6) continue;
-          candidates.push({ doc, channel, score });
-        }
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        errors.push(`${channel}: ${msg}`);
+  for (const channel of channels) {
+    try {
+      const entity = (await getEntity(channel)) as Parameters<typeof client.iterMessages>[0];
+      for await (const message of client.iterMessages(entity, {
+        search: title,
+        limit: SEARCH_LIMIT,
+        filter: new Api.InputMessagesFilterVideo(),
+      })) {
+        const doc = extractVideoDoc(message);
+        if (!doc) continue;
+        const parsed = parseFileName(doc.fileName);
+        const score =
+          titleMatchScore(parsed.title, title) +
+          yearBonus(parsed.year, year) +
+          (doc.height != null ? (doc.height >= 2000 ? 0.1 : 0) : 0);
+        if (score < 0.6) continue;
+        candidates.push({ doc, channel, score });
       }
-    })
-  );
+    } catch (err) {
+      if (isSessionInvalidatedError(err)) {
+        await resetTelegramClient();
+        errors.push(formatTelegramError(err));
+        break;
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      errors.push(`${channel}: ${msg}`);
+    }
+  }
 
   candidates.sort((a, b) => b.score - a.score || b.doc.sizeBytes - a.doc.sizeBytes);
 

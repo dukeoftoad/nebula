@@ -24,7 +24,12 @@ import { verifyToken } from "@/lib/stream/tokens";
 import { planRange, alignDown4096 } from "@/lib/stream/range";
 import { iteratorToStream } from "@/lib/stream/pipe";
 import { resolveSource, SourceUnavailableError } from "@/lib/telegram/resolve";
-import { getTelegramClient } from "@/lib/telegram/client";
+import {
+  formatTelegramError,
+  getTelegramClient,
+  isSessionInvalidatedError,
+  resetTelegramClient,
+} from "@/lib/telegram/client";
 import { streamChunkBytes, streamPartBytes } from "@/lib/env";
 import bigInt from "big-integer";
 
@@ -128,24 +133,18 @@ export async function GET(
     });
   }
 
-  // Telegram offsets must be 4096-aligned: align down, keep byte count,
-  // extend the end so the range still covers the request.
-  let start = planned.start;
-  let end = planned.end;
-  let contentLength = planned.contentLength;
-  let contentRange = planned.contentRange;
-  if (planned.status === 206) {
-    start = alignDown4096(start);
-    end = Math.min(start + contentLength - 1, source.total - 1);
-    contentLength = end - start + 1;
-    contentRange = `bytes ${start}-${end}/${source.total}`;
-  }
+  // Telegram offsets must be 4096-aligned: align down for MTProto, then skip
+  // the extra leading bytes in iteratorToStream so the HTTP Content-Range
+  // matches the exact byte range the browser requested.
+  const alignedStart = planned.status === 206 ? alignDown4096(planned.start) : planned.start;
+  const skipBytes = planned.start - alignedStart;
+  const downloadLimit = planned.contentLength + skipBytes;
 
   const headers: Record<string, string> = {
     ...baseHeaders(source.total, source.mime),
-    "Content-Length": String(contentLength),
+    "Content-Length": String(planned.contentLength),
   };
-  if (contentRange) headers["Content-Range"] = contentRange;
+  if (planned.contentRange) headers["Content-Range"] = planned.contentRange;
 
   if (req.method === "HEAD") {
     return new Response(null, { status: planned.status, headers });
@@ -154,20 +153,24 @@ export async function GET(
   try {
     const client = await getTelegramClient();
     const iter = client.iterDownload(source.message!, {
-      offset: bigInt(start),
-      limit: contentLength,
+      offset: bigInt(alignedStart),
+      limit: downloadLimit,
       requestSize: streamPartBytes(),
       signal: req.signal,
     });
 
     const stream = iteratorToStream(iter as unknown as AsyncIterator<Buffer>, {
-      capBytes: contentLength,
+      capBytes: planned.contentLength,
+      skipBytes,
       signal: req.signal,
     });
 
     return new Response(stream, { status: planned.status, headers });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : "Streaming failed";
+    if (isSessionInvalidatedError(err)) {
+      await resetTelegramClient();
+    }
+    const msg = formatTelegramError(err);
     console.error("[nebula] stream error:", err);
     return json({ error: msg }, { status: 502 });
   }

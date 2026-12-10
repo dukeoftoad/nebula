@@ -2,8 +2,9 @@
  * Telegram MTProto client (teleproto) singleton.
  *
  * Warm Vercel instances can outlive their Telegram socket. Always verify the
- * cached transport before returning it, reconnect stale instances, and let
- * teleproto recover from drops during long searches and media downloads.
+ * cached transport before returning it, reconnect stale instances, serialize
+ * discovery RPCs to avoid concurrent-session invalidation, and clear poisoned
+ * clients immediately when Telegram revokes or drops a session.
  */
 import { TelegramClient } from "teleproto";
 import { StringSession } from "teleproto/sessions";
@@ -19,15 +20,75 @@ export class TelegramNotConfiguredError extends Error {
   }
 }
 
+interface CachedSources {
+  sources: unknown[];
+  note?: string;
+  exp: number;
+}
+
 interface Cache {
   client?: TelegramClient;
   connecting?: Promise<TelegramClient>;
+  rpcQueue?: Promise<unknown>;
   entities?: Map<string, { entity: unknown; exp: number }>;
   messages?: Map<string, { message: unknown; exp: number }>;
+  sources?: Map<string, CachedSources>;
 }
 
 const g = globalThis as unknown as { __nbTg?: Cache };
-const cache: Cache = (g.__nbTg ??= { entities: new Map(), messages: new Map() });
+const cache: Cache = (g.__nbTg ??= {
+  entities: new Map(),
+  messages: new Map(),
+  sources: new Map(),
+});
+
+export function isSessionInvalidatedError(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err ?? "")).toLowerCase();
+  return (
+    msg.includes("concurrent usage") ||
+    msg.includes("invalidated by the server") ||
+    msg.includes("auth_key_unregistered") ||
+    msg.includes("session_revoked") ||
+    msg.includes("session_expired") ||
+    msg.includes("user_deactivated")
+  );
+}
+
+export function formatTelegramError(err: unknown): string {
+  if (isSessionInvalidatedError(err)) {
+    return (
+      "Telegram invalidated this session because the same TELEGRAM_SESSION was used " +
+      "concurrently from multiple connections. Generate a fresh TELEGRAM_SESSION with " +
+      "`npm run session`, update your environment variable, and redeploy."
+    );
+  }
+  return err instanceof Error ? err.message : String(err ?? "Telegram request failed.");
+}
+
+export async function resetTelegramClient(): Promise<void> {
+  const existing = cache.client;
+  cache.client = undefined;
+  cache.entities?.clear();
+  cache.messages?.clear();
+  if (existing) {
+    try {
+      await existing.disconnect();
+    } catch {
+      // Transport may already be closed.
+    }
+  }
+}
+
+/**
+ * Serialize high-level Telegram RPC jobs (discovery / bot search) on this instance
+ * so parallel requests do not race InvokeWithLayer or open duplicate connections.
+ */
+export function withTelegramLock<T>(fn: () => Promise<T>): Promise<T> {
+  const prev = cache.rpcQueue ?? Promise.resolve();
+  const next = prev.then(fn, fn);
+  cache.rpcQueue = next.catch(() => undefined);
+  return next;
+}
 
 function createClient(): TelegramClient {
   const apiId = Number(process.env.TELEGRAM_API_ID);
@@ -36,12 +97,11 @@ function createClient(): TelegramClient {
   const logger = new Logger("error" as unknown as ConstructorParameters<typeof Logger>[0]);
 
   return new TelegramClient(session, apiId, apiHash, {
-    connectionRetries: 5,
-    reconnectRetries: 10,
+    connectionRetries: 4,
+    reconnectRetries: 6,
     retryDelay: 1000,
     timeout: 20,
     baseLogger: logger,
-    // Keep reconnect enabled on Vercel too. API routes can outlive idle sockets.
     autoReconnect: true,
     downloadRetries: 5,
   });
@@ -68,12 +128,7 @@ export function getTelegramClient(): Promise<TelegramClient> {
         );
       }
 
-      try {
-        await existing.disconnect();
-      } catch {
-        // The stale transport may already be disposed.
-      }
-      cache.client = undefined;
+      await resetTelegramClient();
     }
 
     const client = createClient();

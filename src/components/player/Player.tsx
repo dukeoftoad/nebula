@@ -1,15 +1,13 @@
 "use client";
 
 /**
- * TV video player.
+ * TV & Web Pro video player.
  *
- * - Streams via /api/stream/{token} (HTTP Range → 206 chunks, seekable)
- * - D-pad: left/right = ±10s (when controls hidden) or between controls;
- *   up/down = volume bar (visual) / move; OK = play/pause or activate
- * - Back (461/Escape/Backspace) = exit to details
- * - Controls auto-hide after 4s of inactivity
- * - Resume: position saved to localStorage every 5s and restored on open
- * - Quality switcher: fetches fresh source tokens and hot-swaps <video src>
+ * - Streams via /api/stream/{token} (RFC 7233 HTTP Range → 206 chunks, seekable)
+ * - Precise currentTime seeking (±10s / ±30s / click-bar) without keyframe snap-back
+ * - Web Audio API GainNode + DynamicsCompressor for 100%–300% Audio Boost on quiet rips
+ * - D-pad & keyboard: left/right = ±10s, up/down = volume/controls, OK = play/pause
+ * - Back (461/Escape/Backspace) = close overlay or exit to details
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -18,7 +16,9 @@ import { getResume, saveResume, clearResume } from "@/lib/resume";
 import { formatClock, humanBytes } from "@/lib/format";
 import type { MediaSource } from "@/lib/types";
 
-const HIDE_AFTER_MS = 4000;
+const HIDE_AFTER_MS = 4500;
+const GAIN_STEPS = [0, 0.5, 1, 1.5, 2, 2.5, 3];
+const SPEED_STEPS = [0.75, 1, 1.25, 1.5, 2];
 
 type AudioTrackLike = {
   label?: string;
@@ -40,6 +40,12 @@ interface AudioTrackOption {
   label: string;
   language: string;
   enabled: boolean;
+}
+
+interface AudioChain {
+  ctx: AudioContext;
+  gain: GainNode;
+  el: HTMLVideoElement;
 }
 
 const LANGUAGE_NAMES: Record<string, string> = {
@@ -110,6 +116,10 @@ function readAudioTracks(video: HTMLVideoElement): AudioTrackOption[] {
   });
 }
 
+function formatWallTime(date: Date): string {
+  return date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+}
+
 export function Player({
   movieId,
   title,
@@ -126,11 +136,14 @@ export function Player({
   const router = useRouter();
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const osdTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const audioChainRef = useRef<AudioChain | null>(null);
 
   const [token, setToken] = useState(initialToken);
   const [playing, setPlaying] = useState(false);
   const [current, setCurrent] = useState(0);
   const [duration, setDuration] = useState(0);
+  const [bufferedEnd, setBufferedEnd] = useState(0);
   const [buffering, setBuffering] = useState(true);
   const [controlsVisible, setControlsVisible] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -144,10 +157,86 @@ export function Player({
   const [audioTracks, setAudioTracks] = useState<AudioTrackOption[]>([]);
   const [retrySelection, setRetrySelection] = useState<MediaSource | null>(null);
   const [playbackAttempt, setPlaybackAttempt] = useState(0);
+  const [speed, setSpeed] = useState(1);
+  const [gain, setGain] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem("nebula-audio-gain"));
+      return Number.isFinite(saved) && saved >= 0 && saved <= 3 ? saved : 1;
+    } catch {
+      return 1;
+    }
+  });
+  const [osd, setOsd] = useState<string | null>(null);
   const retryPositionRef = useRef<number | null>(null);
 
+  const showOsd = useCallback((message: string) => {
+    setOsd(message);
+    if (osdTimer.current) clearTimeout(osdTimer.current);
+    osdTimer.current = setTimeout(() => setOsd(null), 1300);
+  }, []);
+
+  /* ---------- Web Audio API Volume + Boost (100%–300%) ---------- */
+  const applyGain = useCallback((nextGain: number, videoEl?: HTMLVideoElement | null) => {
+    const v = videoEl ?? videoRef.current;
+    const clamped = Math.max(0, Math.min(3, nextGain));
+    if (v) {
+      v.muted = clamped === 0;
+      v.volume = clamped <= 1 ? clamped : 1;
+    }
+    try {
+      localStorage.setItem("nebula-audio-gain", String(clamped));
+    } catch {
+      // Ignore storage failures.
+    }
+
+    if (!v) return;
+
+    // Only build Web Audio pipeline when boosting > 100% or if already attached.
+    if (clamped > 1 || audioChainRef.current?.el === v) {
+      try {
+        if (!audioChainRef.current || audioChainRef.current.el !== v) {
+          const AudioCtx =
+            window.AudioContext ||
+            (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+          if (!AudioCtx) return;
+          const ctx = new AudioCtx();
+          const source = ctx.createMediaElementSource(v);
+          const compressor = ctx.createDynamicsCompressor();
+          compressor.threshold.value = -16;
+          compressor.knee.value = 18;
+          compressor.ratio.value = 4;
+          compressor.attack.value = 0.005;
+          compressor.release.value = 0.15;
+          const gainNode = ctx.createGain();
+          source.connect(compressor);
+          compressor.connect(gainNode);
+          gainNode.connect(ctx.destination);
+          audioChainRef.current = { ctx, gain: gainNode, el: v };
+        }
+        const chain = audioChainRef.current;
+        if (chain.ctx.state === "suspended") void chain.ctx.resume();
+        chain.gain.gain.value = clamped;
+      } catch {
+        // Fallback to native element volume if Web Audio is restricted.
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    applyGain(gain);
+  }, [gain, token, playbackAttempt, applyGain]);
+
+  useEffect(() => {
+    return () => {
+      if (osdTimer.current) clearTimeout(osdTimer.current);
+      if (audioChainRef.current) {
+        void audioChainRef.current.ctx.close().catch(() => undefined);
+        audioChainRef.current = null;
+      }
+    };
+  }, []);
+
   /* ---------- controls auto-hide ---------- */
-  // Track overlay state in a ref so timer callbacks see the latest value
   const sourcesOpenRef = useRef(false);
   useEffect(() => {
     sourcesOpenRef.current = sourcesOpen || audioOpen;
@@ -176,7 +265,7 @@ export function Player({
       tracks?.removeEventListener("removetrack", refresh);
       tracks?.removeEventListener("change", refresh);
     };
-  }, [token]);
+  }, [token, playbackAttempt]);
 
   const poke = useCallback(() => {
     setControlsVisible(true);
@@ -185,7 +274,6 @@ export function Player({
       const v = videoRef.current;
       if (v && !v.paused && !sourcesOpenRef.current) {
         setControlsVisible(false);
-        // Drop focus so a stray OK press doesn't click an invisible control
         const active = document.activeElement as HTMLElement | null;
         if (active && active.dataset?.focusId) active.blur();
       }
@@ -193,7 +281,6 @@ export function Player({
   }, []);
 
   useEffect(() => {
-    // Start the initial hide timer without any synchronous setState
     hideTimer.current = setTimeout(() => {
       const v = videoRef.current;
       if (v && !v.paused && !sourcesOpenRef.current) setControlsVisible(false);
@@ -219,8 +306,6 @@ export function Player({
 
   /* ---------- progress persistence ---------- */
   useEffect(() => {
-    // Capture the node now: refs are null by the time unmount cleanups run,
-    // but a detached media element still exposes currentTime/duration.
     const vAtMount = videoRef.current;
     const iv = setInterval(() => {
       const v = videoRef.current;
@@ -253,6 +338,87 @@ export function Player({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [movieId, title]);
 
+  const togglePlay = useCallback(() => {
+    const v = videoRef.current;
+    if (!v) return;
+    if (v.paused) {
+      void v.play();
+      showOsd("Playing");
+    } else {
+      v.pause();
+      showOsd("Paused");
+    }
+    poke();
+  }, [poke, showOsd]);
+
+  const seek = useCallback(
+    (delta: number) => {
+      const v = videoRef.current;
+      if (!v) return;
+      const baseTime = Number.isFinite(v.currentTime) ? v.currentTime : current;
+      let target = Math.max(0, baseTime + delta);
+      if (Number.isFinite(v.duration) && v.duration > 0) {
+        target = Math.min(Math.max(0, v.duration - 0.25), target);
+      } else if (v.seekable.length > 0) {
+        let found = false;
+        for (let i = 0; i < v.seekable.length; i++) {
+          const start = v.seekable.start(i);
+          const end = v.seekable.end(i);
+          if (target >= start - 0.5 && target <= end) {
+            target = Math.max(start, Math.min(end - 0.25, target));
+            found = true;
+            break;
+          }
+        }
+        if (!found) {
+          target =
+            delta < 0
+              ? v.seekable.start(0)
+              : Math.max(0, v.seekable.end(v.seekable.length - 1) - 0.25);
+        }
+      } else {
+        setError("Seeking is not available for this stream yet.");
+        poke();
+        return;
+      }
+
+      try {
+        // Always use precise currentTime instead of fastSeek (which snaps back to old keyframes).
+        v.currentTime = target;
+        setCurrent(target);
+        setError(null);
+        const dir = delta < 0 ? `−${Math.abs(delta)}s` : `+${delta}s`;
+        showOsd(`${dir} · ${formatClock(target)}`);
+      } catch {
+        setError("This stream does not support seeking at the moment.");
+      }
+      poke();
+    },
+    [current, poke, showOsd]
+  );
+
+  const cycleGain = useCallback(() => {
+    const idx = GAIN_STEPS.findIndex((g) => Math.abs(g - gain) < 0.05);
+    const next = GAIN_STEPS[(idx + 1) % GAIN_STEPS.length];
+    setGain(next);
+    showOsd(next === 0 ? "Muted" : `Volume ${Math.round(next * 100)}%`);
+    poke();
+  }, [gain, poke, showOsd]);
+
+  const cycleSpeed = useCallback(() => {
+    const v = videoRef.current;
+    const idx = SPEED_STEPS.indexOf(speed);
+    const next = SPEED_STEPS[(idx + 1) % SPEED_STEPS.length];
+    setSpeed(next);
+    if (v) v.playbackRate = next;
+    showOsd(`${next}× speed`);
+    poke();
+  }, [speed, poke, showOsd]);
+
+  const exitPlayer = useCallback(() => {
+    router.replace(`/movie/${movieId}`);
+  }, [movieId, router]);
+
   /* ---------- keyboard (player-level, capture) ---------- */
   useEffect(() => {
     function onKeydown(e: KeyboardEvent) {
@@ -270,18 +436,26 @@ export function Player({
           setSourcesOpen(false);
           setControlsVisible(true);
         } else {
-          router.back();
+          exitPlayer();
         }
         return;
       }
 
+      if (e.key === "m" || e.key === "M") {
+        e.preventDefault();
+        const next = gain === 0 ? 1 : 0;
+        setGain(next);
+        showOsd(next === 0 ? "Muted" : "Volume 100%");
+        poke();
+        return;
+      }
+
       if (e.key === "Enter" || e.key === " ") {
-        if (sourcesOpen || audioOpen) return; // overlay buttons handle activation
+        if (sourcesOpen || audioOpen) return;
         const active = document.activeElement as HTMLElement | null;
         const onControl =
           controlsVisible && active?.dataset?.focusId != null && active !== document.body;
         if (onControl) {
-          // Let the focused control activate natively; keep controls alive.
           poke();
           return;
         }
@@ -295,31 +469,39 @@ export function Player({
         return;
       }
 
-      const seekBy = (delta: number) => {
-        e.preventDefault();
-        e.stopPropagation();
-        poke();
-        if (v.duration && isFinite(v.duration)) {
-          v.currentTime = Math.max(0, Math.min(v.duration - 0.5, v.currentTime + delta));
-        }
-      };
-
       const active = document.activeElement as HTMLElement | null;
       const focusedControl = active?.dataset?.focusId != null && active !== document.body;
       if (e.key === "ArrowLeft") {
-        if (!controlsVisible || !focusedControl) seekBy(-10);
-        else poke();
+        if (!controlsVisible || !focusedControl) {
+          e.preventDefault();
+          e.stopPropagation();
+          seek(-10);
+        } else {
+          poke();
+        }
       } else if (e.key === "ArrowRight") {
-        if (!controlsVisible || !focusedControl) seekBy(10);
-        else poke();
+        if (!controlsVisible || !focusedControl) {
+          e.preventDefault();
+          e.stopPropagation();
+          seek(10);
+        } else {
+          poke();
+        }
       } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+        if (!controlsVisible && !sourcesOpen && !audioOpen) {
+          e.preventDefault();
+          e.stopPropagation();
+          const delta = e.key === "ArrowUp" ? 0.25 : -0.25;
+          const next = Math.max(0, Math.min(3, Math.round((gain + delta) * 100) / 100));
+          setGain(next);
+          showOsd(next === 0 ? "Muted" : `Volume ${Math.round(next * 100)}%`);
+        }
         poke();
       }
     }
     document.addEventListener("keydown", onKeydown, true);
     return () => document.removeEventListener("keydown", onKeydown, true);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [controlsVisible, sourcesOpen, audioOpen, poke]);
+  }, [controlsVisible, sourcesOpen, audioOpen, gain, poke, router, seek, showOsd, togglePlay]);
 
   function retryPlayback() {
     const v = videoRef.current;
@@ -344,57 +526,6 @@ export function Player({
     poke();
   }
 
-  function togglePlay() {
-    const v = videoRef.current;
-    if (!v) return;
-    if (v.paused) void v.play();
-    else v.pause();
-    poke();
-  }
-
-  function seek(delta: number) {
-    const v = videoRef.current;
-    if (!v) return;
-    let target = Math.max(0, (Number.isFinite(v.currentTime) ? v.currentTime : current) + delta);
-    if (Number.isFinite(v.duration) && v.duration > 0) {
-      target = Math.min(Math.max(0, v.duration - 0.25), target);
-    } else if (v.seekable.length > 0) {
-      let found = false;
-      for (let i = 0; i < v.seekable.length; i++) {
-        const start = v.seekable.start(i);
-        const end = v.seekable.end(i);
-        if (target >= start - 0.5 && target <= end) {
-          target = Math.max(start, Math.min(end - 0.25, target));
-          found = true;
-          break;
-        }
-      }
-      if (!found) {
-        target = delta < 0
-          ? v.seekable.start(0)
-          : Math.max(0, v.seekable.end(v.seekable.length - 1) - 0.25);
-      }
-    } else {
-      setError("Seeking is not available for this stream yet.");
-      poke();
-      return;
-    }
-    try {
-      if (typeof v.fastSeek === "function") v.fastSeek(target);
-      else v.currentTime = target;
-      setCurrent(target);
-      setError(null);
-    } catch {
-      try {
-        v.currentTime = target;
-        setCurrent(target);
-      } catch {
-        setError("This stream does not support seeking at the moment.");
-      }
-    }
-    poke();
-  }
-
   function openAudioTracks() {
     setControlsVisible(true);
     setAudioOpen(true);
@@ -406,7 +537,6 @@ export function Player({
     const tracks = video?.audioTracks;
     if (!tracks || index < 0 || index >= tracks.length) return;
 
-    // Disable all tracks before enabling the chosen one to avoid mixing audio.
     for (let i = 0; i < tracks.length; i++) tracks[i].enabled = i === index;
     setAudioTracks(readAudioTracks(video));
     setAudioOpen(false);
@@ -463,7 +593,6 @@ export function Player({
     setSourcesOpen(false);
     setBuffering(true);
     setError(null);
-    // Restore position once the new source is ready
     requestAnimationFrame(() => {
       const nv = videoRef.current;
       if (!nv) return;
@@ -476,6 +605,9 @@ export function Player({
   }
 
   const pct = duration > 0 ? Math.min(100, (current / duration) * 100) : 0;
+  const bufPct = duration > 0 ? Math.min(100, (bufferedEnd / duration) * 100) : 0;
+  const remainingSec = duration > 0 && Number.isFinite(duration) ? Math.max(0, duration - current) : 0;
+  const endsAt = remainingSec > 0 ? formatWallTime(new Date(Date.now() + (remainingSec / speed) * 1000)) : null;
 
   return (
     <div className="player-root" onMouseMove={poke}>
@@ -490,11 +622,24 @@ export function Player({
         onPlay={() => {
           setPlaying(true);
           setEnded(false);
+          applyGain(gain);
         }}
         onPause={() => setPlaying(false)}
         onTimeUpdate={(e) => setCurrent(e.currentTarget.currentTime)}
+        onProgress={(e) => {
+          const v = e.currentTarget;
+          if (v.buffered && v.buffered.length > 0) {
+            try {
+              setBufferedEnd(v.buffered.end(v.buffered.length - 1));
+            } catch {
+              // Ignore range read race.
+            }
+          }
+        }}
         onLoadedMetadata={(e) => {
           const v = e.currentTarget;
+          v.playbackRate = speed;
+          applyGain(gain, v);
           const retryPosition = retryPositionRef.current;
           if (retryPosition != null) {
             if (v.duration && Number.isFinite(v.duration) && retryPosition < v.duration - 1) {
@@ -559,9 +704,35 @@ export function Player({
         }}
       />
 
+      {/* Top gradient bar */}
+      <div
+        className={`pointer-events-none absolute inset-x-0 top-0 flex items-start justify-between bg-gradient-to-b from-black/85 via-black/40 to-transparent px-[4vw] pb-14 pt-6 transition-opacity duration-300 ${
+          controlsVisible ? "opacity-100" : "opacity-0"
+        }`}
+      >
+        <div className="min-w-0 pr-6">
+          <p className="truncate text-xl font-black tracking-tight text-white drop-shadow">{title}</p>
+          <p className="mt-0.5 text-xs font-medium text-white/60">
+            {gain > 1 ? `Audio Boost ${Math.round(gain * 100)}%` : "Normal Audio"}
+            {speed !== 1 ? ` · ${speed}×` : ""}
+          </p>
+        </div>
+        <div className="shrink-0 text-right">
+          <p className="text-sm font-bold text-white/90">{formatWallTime(new Date())}</p>
+          {endsAt && <p className="text-xs text-white/55">Ends at {endsAt}</p>}
+        </div>
+      </div>
+
+      {/* Center OSD Toast */}
+      {osd && (
+        <div className="pointer-events-none absolute left-1/2 top-1/4 z-20 -translate-x-1/2 rounded-full border border-white/20 bg-black/80 px-6 py-2.5 text-base font-black tracking-wide text-white shadow-2xl backdrop-blur-md">
+          {osd}
+        </div>
+      )}
+
       {/* Buffering spinner */}
       {buffering && !error && (
-        <div className="absolute inset-0 flex items-center justify-center">
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
           <div className="spinner" />
         </div>
       )}
@@ -588,7 +759,7 @@ export function Player({
             </Focusable>
             <Focusable
               id="player-error-back"
-              onClick={() => router.back()}
+              onClick={exitPlayer}
               className="rounded-md bg-white/10 px-6 py-2.5 text-sm font-bold"
             >
               Back to details
@@ -606,11 +777,13 @@ export function Player({
             <Focusable
               id="player-ended-replay"
               onClick={() => {
-                const v = videoRef.current;
-                if (v) {
-                  v.currentTime = 0;
-                  void v.play();
-                }
+                retryPositionRef.current = 0;
+                setEnded(false);
+                setError(null);
+                setBuffering(true);
+                setCurrent(0);
+                setPlaybackAttempt((attempt) => attempt + 1);
+                poke();
               }}
               className="rounded-md bg-white px-6 py-2.5 text-sm font-bold text-black"
             >
@@ -618,7 +791,7 @@ export function Player({
             </Focusable>
             <Focusable
               id="player-ended-back"
-              onClick={() => router.back()}
+              onClick={exitPlayer}
               className="rounded-md bg-white/20 px-6 py-2.5 text-sm font-bold"
             >
               Back
@@ -629,17 +802,19 @@ export function Player({
 
       {/* Controls */}
       <div className={`player-controls ${controlsVisible ? "" : "hidden"}`}>
-        <p className="mb-2 text-lg font-bold">{title}</p>
-
         <Focusable
           id="player-seekbar"
           onClick={(e) => {
-            // Only genuine pointer clicks position-seek; keyboard Enter (detail 0) is a no-op here.
             if (e.detail === 0) return;
             const v = videoRef.current;
             const rect = e.currentTarget.getBoundingClientRect();
-            const ratio = (e.clientX - rect.left) / rect.width;
-            if (v && v.duration && isFinite(v.duration)) v.currentTime = ratio * v.duration;
+            const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+            if (v && v.duration && isFinite(v.duration)) {
+              const target = ratio * v.duration;
+              v.currentTime = target;
+              setCurrent(target);
+              showOsd(formatClock(target));
+            }
           }}
           onKeyDown={(e) => {
             if (e.key === "ArrowLeft") {
@@ -656,65 +831,134 @@ export function Player({
           className="block w-full py-3"
           ariaLabel="Seek bar"
         >
-          <div className="seek-track w-full">
-            <div className="seek-fill" style={{ width: `${pct}%` }} />
+          <div className="seek-track relative w-full overflow-visible">
+            <div
+              className="absolute left-0 top-0 h-full rounded-full bg-white/30"
+              style={{ width: `${bufPct}%` }}
+            />
+            <div className="seek-fill relative" style={{ width: `${pct}%` }}>
+              <span className="absolute -right-2 top-1/2 h-4 w-4 -translate-y-1/2 rounded-full bg-white shadow-md" />
+            </div>
           </div>
-          <div className="mt-1 flex justify-between text-xs font-semibold text-white/70">
+          <div className="mt-2 flex justify-between text-xs font-semibold text-white/75">
             <span>{formatClock(current)}</span>
-            <span>-{formatClock(Math.max(0, duration - current))}</span>
+            <span>−{formatClock(remainingSec)}</span>
           </div>
         </Focusable>
 
-        <div className="mt-2 flex items-center gap-3">
+        <div className="mt-2 flex flex-wrap items-center gap-2.5">
+          <Focusable
+            id="player-back30"
+            onClick={() => seek(-30)}
+            className="flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/10 px-3.5 py-2.5 text-sm font-bold text-white transition hover:bg-white/20"
+            ariaLabel="Back 30 seconds"
+          >
+            <svg className="h-4 w-4" viewBox="0 0 24 24" fill="currentColor"><path d="M11 18V6l-8.5 6 8.5 6zm.5-6l8.5 6V6l-8.5 6z" /></svg>
+            <span>30s</span>
+          </Focusable>
           <Focusable
             id="player-back10"
             onClick={() => seek(-10)}
-            className="rounded-md px-4 py-2.5 text-lg font-bold hover:bg-white/15"
+            className="flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/10 px-4 py-2.5 text-sm font-bold text-white transition hover:bg-white/20"
             ariaLabel="Back 10 seconds"
           >
-            ↺10
+            <svg className="h-4 w-4" viewBox="0 0 24 24" fill="currentColor"><path d="M11 18V6l-8.5 6 8.5 6zm.5-6l8.5 6V6l-8.5 6z" /></svg>
+            <span>10s</span>
           </Focusable>
+
           <Focusable
             id="player-play"
             autoFocus
             onClick={togglePlay}
-            className="rounded-md px-5 py-2.5 text-lg font-bold hover:bg-white/15"
+            className="flex min-w-[118px] items-center justify-center gap-2 rounded-xl border-2 border-white bg-[var(--nb-accent)] px-5 py-2.5 text-sm font-black tracking-wide text-white shadow-lg transition hover:brightness-110"
             ariaLabel={playing ? "Pause" : "Play"}
           >
-            {playing ? "⏸" : "▶"}
+            {playing ? (
+              <>
+                <svg className="h-5 w-5" viewBox="0 0 24 24" fill="currentColor"><path d="M6 5h4v14H6zm8 0h4v14h-4z" /></svg>
+                <span>PAUSE</span>
+              </>
+            ) : (
+              <>
+                <svg className="h-5 w-5" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z" /></svg>
+                <span>PLAY</span>
+              </>
+            )}
           </Focusable>
+
           <Focusable
             id="player-fwd10"
             onClick={() => seek(10)}
-            className="rounded-md px-4 py-2.5 text-lg font-bold hover:bg-white/15"
+            className="flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/10 px-4 py-2.5 text-sm font-bold text-white transition hover:bg-white/20"
             ariaLabel="Forward 10 seconds"
           >
-            10↻
+            <span>10s</span>
+            <svg className="h-4 w-4" viewBox="0 0 24 24" fill="currentColor"><path d="M4 18l8.5-6L4 6v12zm9-12v12l8.5-6L13 6z" /></svg>
+          </Focusable>
+          <Focusable
+            id="player-fwd30"
+            onClick={() => seek(30)}
+            className="flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/10 px-3.5 py-2.5 text-sm font-bold text-white transition hover:bg-white/20"
+            ariaLabel="Forward 30 seconds"
+          >
+            <span>30s</span>
+            <svg className="h-4 w-4" viewBox="0 0 24 24" fill="currentColor"><path d="M4 18l8.5-6L4 6v12zm9-12v12l8.5-6L13 6z" /></svg>
           </Focusable>
 
-          <div className="mx-2 h-8 w-px bg-white/15" />
+          <div className="mx-1 hidden h-7 w-px bg-white/15 sm:block" />
+
+          <Focusable
+            id="player-volume"
+            onClick={cycleGain}
+            className={`flex items-center gap-1.5 rounded-xl border px-3.5 py-2.5 text-sm font-bold transition ${
+              gain > 1
+                ? "border-[var(--nb-accent)] bg-[var(--nb-accent)]/25 text-white"
+                : "border-white/15 bg-white/10 text-white hover:bg-white/20"
+            }`}
+            ariaLabel={`Volume and audio boost: ${Math.round(gain * 100)}%`}
+          >
+            <svg className="h-4 w-4" viewBox="0 0 24 24" fill="currentColor">
+              {gain === 0 ? (
+                <path d="M16.5 12A4.5 4.5 0 0 0 14 7.97v2.21l2.45 2.45c.03-.2.05-.41.05-.63zm2.5 0c0 .94-.2 1.82-.54 2.64l1.51 1.51A8.796 8.796 0 0 0 21 12c0-4.28-2.99-7.86-7-8.77v2.06c2.89.86 5 3.54 5 6.71zM4.27 3L3 4.27 7.73 9H3v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06a8.99 8.99 0 0 0 3.69-1.81L19.73 21 21 19.73l-9-9L4.27 3zM12 4L9.91 6.09 12 8.18V4z" />
+              ) : (
+                <path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 7.97v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z" />
+              )}
+            </svg>
+            <span>{gain === 0 ? "Muted" : `${Math.round(gain * 100)}%`}</span>
+          </Focusable>
+
+          <Focusable
+            id="player-speed"
+            onClick={cycleSpeed}
+            className="rounded-xl border border-white/15 bg-white/10 px-3.5 py-2.5 text-sm font-bold text-white transition hover:bg-white/20"
+            ariaLabel={`Playback speed ${speed}x`}
+          >
+            {speed}×
+          </Focusable>
 
           <Focusable
             id="player-quality"
             onClick={openSources}
-            className="rounded-md px-4 py-2.5 text-sm font-bold hover:bg-white/15"
+            className="rounded-xl border border-white/15 bg-white/10 px-3.5 py-2.5 text-sm font-bold text-white transition hover:bg-white/20"
           >
-            Sources / Quality
+            Sources
           </Focusable>
+
           {audioTracks.length > 1 && (
             <Focusable
               id="player-audio"
               onClick={openAudioTracks}
-              className="max-w-[28vw] truncate rounded-md px-4 py-2.5 text-sm font-bold hover:bg-white/15"
+              className="max-w-[24vw] truncate rounded-xl border border-white/15 bg-white/10 px-3.5 py-2.5 text-sm font-bold text-white transition hover:bg-white/20"
               ariaLabel={`Audio language: ${audioTracks.find((track) => track.enabled)?.label ?? "Select"}`}
             >
               Audio · {audioTracks.find((track) => track.enabled)?.label ?? "Select"}
             </Focusable>
           )}
+
           <Focusable
             id="player-exit"
-            onClick={() => router.back()}
-            className="rounded-md px-4 py-2.5 text-sm font-bold hover:bg-white/15"
+            onClick={exitPlayer}
+            className="ml-auto rounded-xl border border-white/15 bg-white/10 px-4 py-2.5 text-sm font-bold text-white transition hover:bg-white/20"
           >
             Exit
           </Focusable>
@@ -744,7 +988,11 @@ export function Player({
                 )}
               </div>
             )}
-            {selectingSource && <div className="mb-3 flex items-center gap-3 rounded-lg bg-white/5 p-3 text-xs text-white/70" role="status"><div className="spinner" />Reconnecting to Telegram and requesting the selected file…</div>}
+            {selectingSource && (
+              <div className="mb-3 flex items-center gap-3 rounded-lg bg-white/5 p-3 text-xs text-white/70" role="status">
+                <div className="spinner" />Reconnecting to Telegram and requesting the selected file…
+              </div>
+            )}
             <div className="no-scrollbar max-h-[50vh] space-y-2 overflow-y-auto pr-1">
               {(sources ?? []).map((s, i) => (
                 <Focusable

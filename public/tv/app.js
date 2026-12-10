@@ -19,6 +19,7 @@
     genreId: 0,
     genreName: "",
     speed: 1,
+    gain: 1,
     retrySource: null,
     retryPosition: 0,
     controlsVisible: true,
@@ -46,6 +47,7 @@
   var searchSeq = 0;
   var suggestSeq = 0;
   var currentVideo = null;
+  var tvAudioChain = null;
   var lastBackAt = 0;
 
   function request(method, path, body, done) {
@@ -686,6 +688,10 @@
     if (progressTimer) { clearInterval(progressTimer); progressTimer = null; }
     if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; }
     if (osdTimer) { clearTimeout(osdTimer); osdTimer = null; }
+    if (tvAudioChain && tvAudioChain.ctx) {
+      try { tvAudioChain.ctx.close(); } catch (e) {}
+      tvAudioChain = null;
+    }
     if (currentVideo) {
       try {
         currentVideo.pause();
@@ -694,6 +700,34 @@
       } catch (e) {}
       currentVideo = null;
     }
+  }
+  function applyTvGain(nextGain) {
+    state.gain = nextGain;
+    var btn = document.getElementById("tv-boost-button");
+    if (btn) btn.innerHTML = svgIcon("audio") + '<span>' + Math.round(nextGain * 100) + '%</span>';
+    if (!currentVideo) return;
+    currentVideo.muted = false;
+    currentVideo.volume = 1;
+    try {
+      if (nextGain > 1 || (tvAudioChain && tvAudioChain.el === currentVideo)) {
+        if (!tvAudioChain || tvAudioChain.el !== currentVideo) {
+          var AudioCtx = window.AudioContext || window.webkitAudioContext;
+          if (!AudioCtx) return;
+          var ctx = new AudioCtx();
+          var src = ctx.createMediaElementSource(currentVideo);
+          var comp = ctx.createDynamicsCompressor();
+          comp.threshold.value = -16;
+          comp.ratio.value = 4;
+          var gainNode = ctx.createGain();
+          src.connect(comp);
+          comp.connect(gainNode);
+          gainNode.connect(ctx.destination);
+          tvAudioChain = { ctx: ctx, gain: gainNode, el: currentVideo };
+        }
+        if (tvAudioChain.ctx.state === "suspended") tvAudioChain.ctx.resume();
+        tvAudioChain.gain.gain.value = nextGain;
+      }
+    } catch (e) {}
   }
 
   function beginPlayback(source, position) {
@@ -741,6 +775,7 @@
       button("toggle-play", svgIcon("pause") + '<span>PAUSE</span>', "play", 'aria-label="Pause playback" title="Pause playback"') +
       button("seek-forward", svgIcon("fwd") + '<span>10s</span>', "seek-control") +
       button("seek-forward-30", svgIcon("fwd") + '<span>30s</span>', "seek-control") +
+      button("boost", svgIcon("audio") + '<span>100%</span>', "ctrl-chip", 'id="tv-boost-button"') +
       button("speed", svgIcon("speed") + '<span>1×</span>', "ctrl-chip") +
       button("audio", svgIcon("audio") + '<span>Audio</span>', "ctrl-chip", 'id="tv-audio-button" style="display:none"') +
       button("subtitles", svgIcon("sub") + '<span>Subtitles</span>', "ctrl-chip", 'id="tv-sub-button" style="display:none"') +
@@ -1054,13 +1089,26 @@
     renderPlayer();
   }
 
+  function pushNavState() {
+    try {
+      if (window.history && window.history.pushState) {
+        window.history.pushState({ nebula: true }, "");
+      }
+    } catch (e) {}
+  }
+
   function exitPlayer() {
     saveResume();
     stopAndUnloadVideo();
-    state.view = "detail";
     state.modal = "";
     state.error = "";
-    renderDetail();
+    if (state.movie) {
+      state.view = "detail";
+      renderDetail();
+    } else {
+      state.view = "home";
+      renderHome();
+    }
   }
 
   /* ── Spatial D-pad Navigation ── */
@@ -1170,10 +1218,11 @@
     else if (action === "search-view") {
       state.view = "search"; state.searchQuery = ""; state.genreId = 0; state.genreName = "";
       state.suggestions = []; state.searchResults = null; state.searchError = "";
+      pushNavState();
       renderSearch(true);
     }
-    else if (action === "watchlist-view") { state.view = "watchlist"; state.modal = ""; renderWatchlist(); }
-    else if (action === "open-movie") openMovie(id);
+    else if (action === "watchlist-view") { state.view = "watchlist"; state.modal = ""; pushNavState(); renderWatchlist(); }
+    else if (action === "open-movie") { pushNavState(); openMovie(id); }
     else if (action === "find-sources") openSources(false);
     else if (action === "find-sources-fresh") openSources(true);
     else if (action === "toggle-watchlist") {
@@ -1226,8 +1275,13 @@
     else if (action === "submit-pin") submitPin();
     else if (action === "retry") loadCatalog();
     else if (action === "resume-play") {
+      if (state.ended) {
+        state.ended = false;
+        state.resumeAt = 0;
+        retryPlayback();
+        return;
+      }
       if (currentVideo) {
-        if (state.ended) { currentVideo.currentTime = 0; state.ended = false; }
         var result = currentVideo.play();
         if (result && result.catch) result.catch(function () {});
       }
@@ -1266,6 +1320,14 @@
     }
     else if (action === "audio") openTrackPicker("audio");
     else if (action === "subtitles") openTrackPicker("subtitles");
+    else if (action === "boost") {
+      var levels = [1, 1.5, 2, 2.5, 3];
+      var idx = levels.indexOf(state.gain);
+      var nextGain = levels[(idx + 1) % levels.length];
+      applyTvGain(nextGain);
+      showOsd("Volume " + Math.round(nextGain * 100) + "%");
+      showControls();
+    }
     else if (action === "speed") openSpeedPicker();
     else if (action === "track-select") selectTrack(Number(el.getAttribute("data-track")), el.getAttribute("data-track-type"));
     else if (action === "close-player-modal") closePlayerModal();
@@ -1281,6 +1343,16 @@
         event.preventDefault();
         var input = document.getElementById("tv-search-input");
         if (input && input.value.trim()) doSearch(input.value.trim(), false);
+      }
+    });
+    window.addEventListener("popstate", function () {
+      if (state.modal || state.view !== "home") {
+        var now = new Date().getTime();
+        if (now - lastBackAt > 350) {
+          lastBackAt = now;
+          back();
+        }
+        if (state.view !== "home" || state.modal) pushNavState();
       }
     });
     if (clockTimer) clearInterval(clockTimer);

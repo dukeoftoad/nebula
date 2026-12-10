@@ -57,6 +57,8 @@ export function SearchClient({ genres }: { genres: { id: number; name: string }[
       <h1 className="mb-6 px-[4vw] text-2xl font-black">Search</h1>
       <div className="mb-8 px-[4vw]">
         <input
+          id="nebula-search-input"
+          name="q"
           ref={inputRef}
           value={query}
           onChange={(e) => setQuery(e.target.value)}

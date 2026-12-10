@@ -7,5 +7,6 @@
   "largeIcon": "largeIcon.png",
   "version": "1.2.0",
   "vendor": "Nebula",
-  "bgColor": "#0a0a10"
+  "bgColor": "#0a0a10",
+  "disableBackHistoryAPI": true
 }

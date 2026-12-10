@@ -6,12 +6,23 @@ import { isDemoMode, isTelegramConfigured } from "@/lib/env";
 import { getChannelsAsync, getTelegramSearchBotAsync } from "@/lib/settings";
 import { findMovieSources } from "@/lib/telegram/discovery";
 import { searchWithTelegramBot } from "@/lib/telegram/bot-search";
+import {
+  formatTelegramError,
+  isSessionInvalidatedError,
+  resetTelegramClient,
+  telegramCache,
+  withTelegramLock,
+} from "@/lib/telegram/client";
 import { DEMO_FILMS } from "@/lib/demo/catalog";
 import { signToken } from "@/lib/stream/tokens";
 import type { MediaSource } from "@/lib/types";
+
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 export const maxDuration = 60;
+
+const SOURCES_TTL_MS = 5 * 60 * 1000;
+
 export async function GET(req: Request) {
   const blocked = guard(req);
   if (blocked) return blocked;
@@ -36,34 +47,65 @@ export async function GET(req: Request) {
   if (!isTelegramConfigured()) {
     return json({ sources: [], note: "Telegram is not configured. Set TELEGRAM_API_ID, TELEGRAM_API_HASH and TELEGRAM_SESSION." });
   }
+
+  const cacheKey = `${movieId}:${title.toLowerCase()}:${year ?? ""}`;
+  const cache = telegramCache();
+  const cached = cache.sources?.get(cacheKey);
+  if (cached && cached.exp > Date.now()) {
+    return json({ sources: cached.sources as MediaSource[], note: cached.note });
+  }
+
   const [channels, searchBot] = await Promise.all([getChannelsAsync(), getTelegramSearchBotAsync()]);
   if (channels.length === 0 && !searchBot) {
     return json({ sources: [], note: "No Telegram sources configured. Add channels or configure a Telegram search bot in Settings." });
   }
-  const jobs: Promise<{ sources: MediaSource[]; error?: string }>[] = [];
-  if (channels.length) {
-    jobs.push(
-      findMovieSources(title, year)
-        .then((result) => ({
-          sources: result.sources,
-          error: result.errors.length ? result.errors.slice(0, 2).join("; ") : undefined,
-        }))
-        .catch((err) => ({ sources: [], error: err instanceof Error ? err.message : "Channel search failed." }))
-    );
+
+  const { sources, errors } = await withTelegramLock(async () => {
+    const collectedSources: MediaSource[] = [];
+    const collectedErrors: string[] = [];
+
+    if (channels.length) {
+      try {
+        const result = await findMovieSources(title, year);
+        collectedSources.push(...result.sources);
+        if (result.errors.length) collectedErrors.push(...result.errors.slice(0, 2));
+      } catch (err) {
+        if (isSessionInvalidatedError(err)) await resetTelegramClient();
+        collectedErrors.push(formatTelegramError(err));
+      }
+    }
+
+    const sessionDead = collectedErrors.some((e) => isSessionInvalidatedError(e));
+    if (searchBot && !sessionDead) {
+      const botQuery = year ? `${title} ${year}` : title;
+      try {
+        const botSources = await searchWithTelegramBot(botQuery);
+        collectedSources.push(...botSources);
+      } catch (err) {
+        if (isSessionInvalidatedError(err)) await resetTelegramClient();
+        collectedErrors.push(formatTelegramError(err));
+      }
+    }
+
+    return { sources: collectedSources, errors: collectedErrors };
+  });
+
+  // Deduplicate sources (by fileName + sizeBytes) and errors.
+  const seen = new Set<string>();
+  const uniqueSources = sources.filter((s) => {
+    const key = `${s.fileName.toLowerCase()}:${s.sizeBytes}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  const uniqueErrors = Array.from(new Set(errors));
+  const note = uniqueSources.length
+    ? uniqueErrors.length ? "Some Telegram sources could not be searched: " + uniqueErrors.slice(0, 2).join("; ") : undefined
+    : uniqueErrors.length ? uniqueErrors.slice(0, 2).join("; ") : "No matching video found.";
+
+  if (uniqueSources.length > 0 && uniqueErrors.length === 0) {
+    cache.sources?.set(cacheKey, { sources: uniqueSources, note, exp: Date.now() + SOURCES_TTL_MS });
   }
-  if (searchBot) {
-    const botQuery = year ? `${title} ${year}` : title;
-    jobs.push(
-      searchWithTelegramBot(botQuery)
-        .then((sources) => ({ sources }))
-        .catch((err) => ({ sources: [], error: err instanceof Error ? err.message : "Telegram bot search failed." }))
-    );
-  }
-  const settled = await Promise.all(jobs);
-  const sources = settled.flatMap((item) => item.sources);
-  const errors = settled.flatMap((item) => item.error ? [item.error] : []);
-  const note = sources.length
-    ? errors.length ? "Some Telegram sources could not be searched: " + errors.slice(0, 2).join("; ") : undefined
-    : errors.length ? errors.slice(0, 2).join("; ") : "No matching video found.";
-  return json({ sources, note });
+
+  return json({ sources: uniqueSources, note });
 }

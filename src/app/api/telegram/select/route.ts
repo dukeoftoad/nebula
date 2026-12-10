@@ -1,6 +1,12 @@
 import { json, guard } from "@/lib/api";
 import { isTelegramConfigured } from "@/lib/env";
 import { selectTelegramBotResult } from "@/lib/telegram/bot-search";
+import {
+  formatTelegramError,
+  isSessionInvalidatedError,
+  resetTelegramClient,
+  withTelegramLock,
+} from "@/lib/telegram/client";
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -12,10 +18,13 @@ export async function POST(req: Request) {
   catch { return json({ error: "Invalid request body." }, { status: 400 }); }
   if (!body.token || typeof body.token !== "string" || body.token.length > 8192) return json({ error: "A valid search result is required." }, { status: 400 });
   try {
-    const source = await selectTelegramBotResult(body.token);
+    const source = await withTelegramLock(() => selectTelegramBotResult(body.token!));
     return json({ source });
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Could not retrieve the selected Telegram file.";
+    if (isSessionInvalidatedError(error)) {
+      await resetTelegramClient();
+    }
+    const message = formatTelegramError(error);
     return json({ error: message }, { status: 502 });
   }
 }
