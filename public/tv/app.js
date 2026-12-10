@@ -244,11 +244,12 @@
       '<p class="modal-caption">Choose a file to start playback. Quality and size are shown for each result.</p>';
     if (state.loading) {
       html += '<div class="notice">Connecting to Telegram and requesting the selected file…</div>';
-    } else if (state.sourcesNote) {
-      html += '<div class="notice error">' + esc(state.sourcesNote) + '</div>';
-    } else if (list === null) html += '<div class="empty-state">Searching Telegram sources…</div>';
-    else if (!list.length) html += '<div class="notice">No playable files found.</div>';
-    else {
+    } else {
+      if (state.sourcesNote) html += '<div class="notice error">' + esc(state.sourcesNote) + '</div>';
+      if (list === null) html += '<div class="empty-state">Searching Telegram sources…</div>';
+      else if (!list.length && !state.sourcesNote) html += '<div class="notice">No playable files found.</div>';
+    }
+    if (!state.loading && list && list.length) {
       var i, s;
       for (i = 0; i < list.length; i += 1) {
         s = list[i];
