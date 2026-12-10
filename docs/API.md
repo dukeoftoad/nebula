@@ -70,8 +70,8 @@ Full details incl. genres, runtime, tagline, similar movies. `404` when unknown.
 ## GET /api/sources?movieId=900001&title=Big%20Buck%20Bunny&year=2008
 
 Resolves a movie to playable sources. Demo films return built-in test
-streams; real mode searches every configured Telegram channel
-(`title` + `year` drive matching) and scores results.
+streams; real mode searches configured Telegram channels and, when set,
+sends the movie title plus year to the configured movie-search bot.
 
 ```json
 {
@@ -83,7 +83,7 @@ streams; real mode searches every configured Telegram channel
       "codec": "H.264",            // or null
       "sizeBytes": 10485760,
       "channel": "my_movies",      // telegram channel (null for demo)
-      "kind": "tg",                // "tg" | "demo"
+      "kind": "tg",                // "tg" | "demo" | "bot-result" (bot-result token is resolved by POST /api/telegram/select)
       "fileName": "Big.Buck.Bunny.2008.1080p.mp4",
       "note": "archive.org mirror — may be slow"  // optional
     }

@@ -19,6 +19,12 @@ describe("parseFileName", () => {
     expect(p.codec).toBe("H.264");
   });
 
+  it("does not mistake DS4K release text for a 4K resolution", () => {
+    const p = parseFileName("Scene 2026 Tamil Telugu 1080p DS4K NF WEBRip HEVC 10bit DDP 5.mkv");
+    expect(p.quality).toBe("1080p");
+    expect(p.height).toBe(1080);
+  });
+
   it("extracts 4k markers without the p suffix", () => {
     const p = parseFileName("Interstellar.2014.4K.REMASTERED.BRRemux.mp4");
     expect(p.quality).toBe("4K UHD");

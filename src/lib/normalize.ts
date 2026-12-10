@@ -41,7 +41,7 @@ export function parseFileName(name: string): ParsedFile {
   // Quality / resolution
   let quality = "SD";
   let height = 0;
-  if (/(2160|4k|uhd)/i.test(spaced)) {
+  if (/(?:\b2160p?\b|\b4k\b|\buhd\b)/i.test(spaced)) {
     quality = "4K UHD";
     height = 2160;
   } else if (/(1440)/i.test(spaced)) {
