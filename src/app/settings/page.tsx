@@ -45,8 +45,6 @@ export default function SettingsPage() {
   const [probes, setProbes] = useState<ProbeResponse["probes"] | null>(null);
 
   const loadSettings = useCallback(async () => {
-    setLoading(true);
-    setLoadError(null);
     try {
       const res = await fetch("/api/settings", { cache: "no-store" });
       const body = (await res.json().catch(() => ({}))) as SettingsData & { error?: string };
@@ -140,7 +138,11 @@ export default function SettingsPage() {
           <p className="mb-5 text-sm text-rose-200">{loadError}</p>
           <Focusable
             id="settings-retry"
-            onClick={() => void loadSettings()}
+            onClick={() => {
+              setLoading(true);
+              setLoadError(null);
+              void loadSettings();
+            }}
             className="rounded-lg bg-white/10 px-4 py-2 text-sm font-bold hover:bg-white/20"
           >
             Try again
