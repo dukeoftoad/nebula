@@ -142,6 +142,9 @@ export function Player({
   const [ended, setEnded] = useState(false);
   const [audioOpen, setAudioOpen] = useState(false);
   const [audioTracks, setAudioTracks] = useState<AudioTrackOption[]>([]);
+  const [retrySelection, setRetrySelection] = useState<MediaSource | null>(null);
+  const [playbackAttempt, setPlaybackAttempt] = useState(0);
+  const retryPositionRef = useRef<number | null>(null);
 
   /* ---------- controls auto-hide ---------- */
   // Track overlay state in a ref so timer callbacks see the latest value
@@ -316,6 +319,29 @@ export function Player({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [controlsVisible, sourcesOpen, audioOpen, poke]);
 
+  function retryPlayback() {
+    const v = videoRef.current;
+    const position = v && Number.isFinite(v.currentTime) ? v.currentTime : current;
+    if (v && v.duration && Number.isFinite(v.duration) && position > 5) {
+      saveResume({
+        movieId,
+        title,
+        poster: poster ?? null,
+        backdrop: backdrop ?? null,
+        position,
+        duration: v.duration,
+        updatedAt: Date.now(),
+      });
+    }
+    retryPositionRef.current = Math.max(0, position);
+    setError(null);
+    setEnded(false);
+    setBuffering(true);
+    setControlsVisible(true);
+    setPlaybackAttempt((attempt) => attempt + 1);
+    poke();
+  }
+
   function togglePlay() {
     const v = videoRef.current;
     if (!v) return;
@@ -375,6 +401,7 @@ export function Player({
     const pos = v?.currentTime ?? 0;
     const wasPlaying = v ? !v.paused : true;
     setSelectSourceError(null);
+    setRetrySelection(s.kind === "bot-result" ? s : null);
     let playable = s;
     if (s.kind === "bot-result") {
       setSelectingSource(true);
@@ -394,6 +421,7 @@ export function Player({
         setSelectingSource(false);
       }
     }
+    setRetrySelection(null);
     setToken(playable.token);
     setSourcesOpen(false);
     setBuffering(true);
@@ -415,6 +443,7 @@ export function Player({
   return (
     <div className="player-root" onMouseMove={poke}>
       <video
+        key={`${token}-${playbackAttempt}`}
         ref={videoRef}
         src={`/api/stream/${token}`}
         autoPlay
@@ -427,19 +456,66 @@ export function Player({
         }}
         onPause={() => setPlaying(false)}
         onTimeUpdate={(e) => setCurrent(e.currentTarget.currentTime)}
+        onLoadedMetadata={(e) => {
+          const v = e.currentTarget;
+          const retryPosition = retryPositionRef.current;
+          if (retryPosition != null) {
+            if (v.duration && Number.isFinite(v.duration) && retryPosition < v.duration - 1) {
+              try { v.currentTime = retryPosition; } catch { /* Resume may not be seekable yet. */ }
+            }
+            retryPositionRef.current = null;
+            void v.play().catch(() => setError("Playback could not restart. Try another source."));
+          }
+        }}
         onDurationChange={(e) => setDuration(e.currentTarget.duration)}
         onWaiting={() => setBuffering(true)}
         onPlaying={() => setBuffering(false)}
         onCanPlay={() => setBuffering(false)}
-        onEnded={() => {
-          setEnded(true);
+        onEnded={(e) => {
+          const v = e.currentTarget;
+          const remaining = v.duration - v.currentTime;
+          const completionMargin = Math.max(3, Math.min(8, (v.duration || 0) * 0.01));
+          const reachedRealEnd =
+            Number.isFinite(v.duration) && v.duration > 0 && remaining <= completionMargin;
+
           setControlsVisible(true);
+          setBuffering(false);
+          if (!reachedRealEnd) {
+            setEnded(false);
+            setError("The stream stopped before the full video arrived. Your position is saved. Retry playback or choose another source.");
+            if (v.currentTime > 5 && Number.isFinite(v.duration)) {
+              saveResume({
+                movieId,
+                title,
+                poster: poster ?? null,
+                backdrop: backdrop ?? null,
+                position: v.currentTime,
+                duration: v.duration,
+                updatedAt: Date.now(),
+              });
+            }
+            return;
+          }
+
+          setEnded(true);
           clearResume(movieId);
         }}
-        onError={() => {
+        onError={(e) => {
+          const v = e.currentTarget;
           setBuffering(false);
+          if (v.currentTime > 5 && Number.isFinite(v.duration) && v.duration > 0) {
+            saveResume({
+              movieId,
+              title,
+              poster: poster ?? null,
+              backdrop: backdrop ?? null,
+              position: v.currentTime,
+              duration: v.duration,
+              updatedAt: Date.now(),
+            });
+          }
           setError(
-            "Playback failed. This TV's browser may not support the file's codec or container. MP4 / H.264 (and HEVC on UHD models) play best on webOS."
+            "Playback was interrupted or the TV could not decode this file. Your position is saved; retry the stream or choose another source."
           );
         }}
       />
@@ -456,13 +532,29 @@ export function Player({
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-4 bg-black/80 px-10 text-center">
           <p className="text-xl font-bold">Can&apos;t play this title</p>
           <p className="max-w-xl text-sm leading-relaxed text-white/70">{error}</p>
-          <Focusable
-            id="player-error-back"
-            onClick={() => router.back()}
-            className="rounded-md bg-white px-6 py-2.5 text-sm font-bold text-black"
-          >
-            Back to details
-          </Focusable>
+          <div className="flex flex-wrap items-center justify-center gap-3">
+            <Focusable
+              id="player-error-retry"
+              onClick={retryPlayback}
+              className="rounded-md bg-white px-6 py-2.5 text-sm font-bold text-black"
+            >
+              Retry playback
+            </Focusable>
+            <Focusable
+              id="player-error-sources"
+              onClick={() => void openSources()}
+              className="rounded-md bg-white/20 px-6 py-2.5 text-sm font-bold"
+            >
+              Choose another source
+            </Focusable>
+            <Focusable
+              id="player-error-back"
+              onClick={() => router.back()}
+              className="rounded-md bg-white/10 px-6 py-2.5 text-sm font-bold"
+            >
+              Back to details
+            </Focusable>
+          </div>
         </div>
       )}
 
@@ -598,8 +690,22 @@ export function Player({
             <p className="mb-5 text-xs text-white/50">
               Choose a channel file or a result from your configured Telegram movie-search bot.
             </p>
-            {selectSourceError && <p role="alert" className="mb-3 rounded-lg bg-rose-400/10 p-3 text-xs text-rose-200">{selectSourceError}</p>}
-            {selectingSource && <div className="mb-3 flex items-center gap-3 rounded-lg bg-white/5 p-3 text-xs text-white/70" role="status"><div className="spinner" />Requesting the selected file from Telegram…</div>}
+            {selectSourceError && (
+              <div role="alert" className="mb-3 rounded-lg bg-rose-400/10 p-3 text-xs text-rose-200">
+                <p>{selectSourceError}</p>
+                {retrySelection && (
+                  <Focusable
+                    id="player-source-retry"
+                    onClick={() => void switchSource(retrySelection)}
+                    disabled={selectingSource}
+                    className="mt-3 rounded-md bg-white/10 px-4 py-2 text-xs font-bold text-white hover:bg-white/20"
+                  >
+                    Retry Telegram request
+                  </Focusable>
+                )}
+              </div>
+            )}
+            {selectingSource && <div className="mb-3 flex items-center gap-3 rounded-lg bg-white/5 p-3 text-xs text-white/70" role="status"><div className="spinner" />Reconnecting to Telegram and requesting the selected file…</div>}
             <div className="no-scrollbar max-h-[50vh] space-y-2 overflow-y-auto pr-1">
               {(sources ?? []).map((s, i) => (
                 <Focusable
