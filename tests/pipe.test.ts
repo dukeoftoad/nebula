@@ -88,8 +88,15 @@ describe("iteratorToStream", () => {
     await expect(reader.read()).rejects.toThrow("upstream failed");
   });
 
-  it("handles empty iterators", async () => {
-    const stream = iteratorToStream(makeIter([]), { capBytes: 1024 });
+  it("treats an early upstream EOF as an error, not a completed file", async () => {
+    const stream = iteratorToStream(makeIter([kb(1)]), { capBytes: 3 * 1024 });
+    const reader = stream.getReader();
+    expect((await reader.read()).value?.byteLength).toBe(1024);
+    await expect(reader.read()).rejects.toThrow("Upstream stream ended early (1024/3072 bytes)");
+  });
+
+  it("allows an empty stream only when no bytes were requested", async () => {
+    const stream = iteratorToStream(makeIter([]), { capBytes: 0 });
     const res = await collect(stream);
     expect(res.bytes).toBe(0);
     expect(res.chunks).toBe(0);
