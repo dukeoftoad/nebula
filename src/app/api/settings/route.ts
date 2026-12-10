@@ -12,6 +12,7 @@ import {
   isTmdbConfigured,
   isDatabaseConfigured,
   appName,
+  telegramRawChannels,
 } from "@/lib/env";
 import { dbProvider } from "@/lib/db";
 
@@ -35,6 +36,7 @@ export async function GET(req: NextRequest) {
     databaseConfigured: isDatabaseConfigured(),
     storage,
     channels: await getChannelsAsync(),
+    environmentChannels: telegramRawChannels(),
     canPersist: isWritable(),
   });
 }
