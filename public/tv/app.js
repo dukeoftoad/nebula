@@ -18,17 +18,25 @@
 
   function request(method, path, body, done) {
     var xhr = new XMLHttpRequest();
+    var settled = false;
+    function finish(status, data) {
+      if (settled) return;
+      settled = true;
+      done(status, data);
+    }
     xhr.open(method, API + path, true);
     xhr.withCredentials = true;
+    xhr.timeout = 55000;
     xhr.setRequestHeader("Accept", "application/json");
     if (body !== null && body !== undefined) xhr.setRequestHeader("Content-Type", "application/json");
     xhr.onreadystatechange = function () {
       if (xhr.readyState !== 4) return;
       var data = {};
       try { data = xhr.responseText ? JSON.parse(xhr.responseText) : {}; } catch (e) {}
-      done(xhr.status, data);
+      finish(xhr.status, data);
     };
-    xhr.onerror = function () { done(0, { error: "Network error. Check the TV's internet connection." }); };
+    xhr.onerror = function () { finish(0, { error: "Network error. Check the TV's internet connection, then retry." }); };
+    xhr.ontimeout = function () { finish(0, { error: "The server took too long to respond. The Telegram connection may be recovering; please retry." }); };
     xhr.send(body === null || body === undefined ? null : JSON.stringify(body));
   }
 
