@@ -52,6 +52,7 @@ export default function SettingsPage() {
         throw new Error(body.error ?? "Could not load settings (HTTP " + res.status + ").");
       }
       setData(body);
+      setLoadError(null);
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : "Could not load settings.");
     } finally {
@@ -60,8 +61,28 @@ export default function SettingsPage() {
   }, []);
 
   useEffect(() => {
-    void loadSettings();
-  }, [loadSettings]);
+    let cancelled = false;
+    fetch("/api/settings", { cache: "no-store" })
+      .then(async (res) => {
+        const body = (await res.json().catch(() => ({}))) as SettingsData & { error?: string };
+        if (!res.ok) {
+          throw new Error(body.error ?? "Could not load settings (HTTP " + res.status + ").");
+        }
+        return body;
+      })
+      .then((body) => {
+        if (!cancelled) setData(body);
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) setLoadError(err instanceof Error ? err.message : "Could not load settings.");
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   async function runProbes() {
     setProbing(true);
