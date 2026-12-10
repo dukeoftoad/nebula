@@ -1,7 +1,6 @@
 "use client";
 
-/** Settings page: system status, live API key diagnostics, and channel management. */
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Focusable } from "@/components/tv/SpatialNav";
 
 interface SettingsData {
@@ -29,53 +28,92 @@ interface ProbeResponse {
   };
 }
 
+interface Notice {
+  kind: "success" | "error";
+  text: string;
+}
+
 export default function SettingsPage() {
   const [data, setData] = useState<SettingsData | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [newChannel, setNewChannel] = useState("");
-  const [message, setMessage] = useState<string | null>(null);
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const [workingChannel, setWorkingChannel] = useState<string | null>(null);
   const [probing, setProbing] = useState(false);
+  const [probeError, setProbeError] = useState<string | null>(null);
   const [probes, setProbes] = useState<ProbeResponse["probes"] | null>(null);
 
-  useEffect(() => {
-    let cancelled = false;
-    fetch("/api/settings")
-      .then((res) => (res.ok ? res.json() : null))
-      .then((d) => {
-        if (d && !cancelled) setData(d as SettingsData);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
+  const loadSettings = useCallback(async () => {
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const res = await fetch("/api/settings", { cache: "no-store" });
+      const body = (await res.json().catch(() => ({}))) as SettingsData & { error?: string };
+      if (!res.ok) {
+        throw new Error(body.error ?? "Could not load settings (HTTP " + res.status + ").");
+      }
+      setData(body);
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : "Could not load settings.");
+    } finally {
+      setLoading(false);
+    }
   }, []);
+
+  useEffect(() => {
+    void loadSettings();
+  }, [loadSettings]);
 
   async function runProbes() {
     setProbing(true);
+    setProbeError(null);
     try {
       const res = await fetch("/api/health?probe=1", { cache: "no-store" });
-      if (res.ok) {
-        const body = (await res.json()) as ProbeResponse;
-        setProbes(body.probes ?? null);
+      const body = (await res.json().catch(() => ({}))) as ProbeResponse & { error?: string };
+      if (!res.ok) {
+        throw new Error(body.error ?? "Connection test failed (HTTP " + res.status + ").");
       }
+      if (!body.probes) throw new Error("The server did not return connection diagnostics.");
+      setProbes(body.probes);
+    } catch (err) {
+      setProbeError(err instanceof Error ? err.message : "Could not test connections.");
     } finally {
       setProbing(false);
     }
   }
 
   async function mutate(action: "add" | "remove", channel: string) {
-    setMessage(null);
-    const res = await fetch("/api/settings", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ action, channel }),
-    });
-    const body = (await res.json().catch(() => ({}))) as { channels?: string[]; error?: string };
-    if (!res.ok) {
-      setMessage(body.error ?? "Failed");
-    } else if (body.channels) {
-      setData((d) => (d ? { ...d, channels: body.channels! } : d));
+    setNotice(null);
+    setWorkingChannel(action + ":" + channel);
+    try {
+      const res = await fetch("/api/settings", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ action, channel }),
+      });
+      const body = (await res.json().catch(() => ({}))) as {
+        channels?: string[];
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(body.error ?? "Could not " + action + " channel (HTTP " + res.status + ").");
+      }
+      if (!body.channels) throw new Error("The server did not confirm the channel update.");
+
+      setData((current) => (current ? { ...current, channels: body.channels! } : current));
       setNewChannel("");
-      setMessage(action === "add" ? "Channel added" : "Channel removed");
+      setNotice({
+        kind: "success",
+        text: action === "add" ? "Channel added successfully." : "Channel removed successfully.",
+      });
+    } catch (err) {
+      setNotice({
+        kind: "error",
+        text: err instanceof Error ? err.message : "Channel update failed. Please try again.",
+      });
+    } finally {
+      setWorkingChannel(null);
     }
   }
 
@@ -91,11 +129,25 @@ export default function SettingsPage() {
     <div className="mx-auto max-w-3xl px-[4vw] pb-16 pt-10">
       <h1 className="mb-8 text-2xl font-black">Settings</h1>
 
-      {data === null ? (
-        <div className="spinner" />
-      ) : (
+      {loading ? (
+        <div className="flex items-center gap-4 py-8" role="status">
+          <div className="spinner" />
+          <p className="text-sm text-white/60">Loading settings…</p>
+        </div>
+      ) : loadError ? (
+        <section className="rounded-xl border border-rose-400/30 bg-[var(--nb-surface)] p-6" role="alert">
+          <h2 className="mb-2 text-lg font-bold">Settings could not be loaded</h2>
+          <p className="mb-5 text-sm text-rose-200">{loadError}</p>
+          <Focusable
+            id="settings-retry"
+            onClick={() => void loadSettings()}
+            className="rounded-lg bg-white/10 px-4 py-2 text-sm font-bold hover:bg-white/20"
+          >
+            Try again
+          </Focusable>
+        </section>
+      ) : data ? (
         <div className="space-y-6">
-          {/* Status */}
           <section className="rounded-xl border border-white/10 bg-[var(--nb-surface)] p-6">
             <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
               <h2 className="text-lg font-bold">System &amp; API Readiness</h2>
@@ -110,11 +162,11 @@ export default function SettingsPage() {
             </div>
 
             <dl className="space-y-3 text-sm">
-              <div className="flex justify-between">
+              <div className="flex justify-between gap-4">
                 <dt className="text-white/60">App</dt>
                 <dd className="font-semibold">{data.app}</dd>
               </div>
-              <div className="flex justify-between">
+              <div className="flex justify-between gap-4">
                 <dt className="text-white/60">Catalog mode</dt>
                 <dd className="font-semibold">
                   {data.mode === "demo" ? (
@@ -124,7 +176,13 @@ export default function SettingsPage() {
                   )}
                 </dd>
               </div>
-              <div className="flex justify-between">
+              <div className="flex justify-between gap-4">
+                <dt className="text-white/60">TMDB catalog</dt>
+                <dd className={data.tmdbConfigured ? "font-semibold text-emerald-400" : "font-semibold text-amber-400"}>
+                  {data.tmdbConfigured ? "Configured" : "Not configured"}
+                </dd>
+              </div>
+              <div className="flex justify-between gap-4">
                 <dt className="text-white/60">Telegram streaming</dt>
                 <dd className="font-semibold">
                   {data.telegramConfigured ? (
@@ -134,15 +192,21 @@ export default function SettingsPage() {
                   )}
                 </dd>
               </div>
-              <div className="flex justify-between">
+              <div className="flex justify-between gap-4">
                 <dt className="text-white/60">Persistence</dt>
-                <dd className="font-semibold">
+                <dd className="text-right font-semibold">
                   <span className={data.canPersist ? "text-emerald-400" : "text-white/50"}>
                     {storageLabel[data.storage]}
                   </span>
                 </dd>
               </div>
             </dl>
+
+            {probeError && (
+              <p role="alert" className="mt-4 rounded-lg border border-rose-400/30 bg-rose-400/10 p-3 text-xs text-rose-200">
+                {probeError}
+              </p>
+            )}
 
             {probes && (
               <div className="mt-5 space-y-2 rounded-lg border border-white/10 bg-black/25 p-4 text-xs">
@@ -153,15 +217,15 @@ export default function SettingsPage() {
                     ["Database (Neon / Supabase)", probes.database],
                   ] as const
                 ).map(([label, p]) => (
-                  <div key={label} className="flex items-center justify-between gap-4">
+                  <div key={label} className="flex items-start justify-between gap-4">
                     <span className="font-semibold text-white/80">{label}</span>
                     <span
                       className={
                         p.ok
-                          ? "text-emerald-400"
+                          ? "text-right text-emerald-400"
                           : p.configured
-                            ? "text-rose-400"
-                            : "text-white/45"
+                            ? "text-right text-rose-400"
+                            : "text-right text-white/45"
                       }
                     >
                       {p.ok ? "✓ " : p.configured ? "✕ " : "— "}
@@ -173,7 +237,6 @@ export default function SettingsPage() {
             )}
           </section>
 
-          {/* Channels */}
           <section className="rounded-xl border border-white/10 bg-[var(--nb-surface)] p-6">
             <h2 className="mb-1 text-lg font-bold">Channels</h2>
             <p className="mb-4 text-xs leading-relaxed text-white/50">
@@ -188,42 +251,52 @@ export default function SettingsPage() {
                   No channels configured. Set TELEGRAM_CHANNELS or add one below.
                 </li>
               )}
-              {data.channels.map((c, i) => (
+              {data.channels.map((channel, i) => (
                 <li
-                  key={c}
-                  className="flex items-center justify-between rounded-lg bg-white/5 px-4 py-3"
+                  key={channel}
+                  className="flex items-center justify-between gap-3 rounded-lg bg-white/5 px-4 py-3"
                 >
-                  <span className="font-semibold">@{c.replace(/^@/, "")}</span>
+                  <span className="min-w-0 break-all font-semibold">@{channel.replace(/^@/, "")}</span>
                   <Focusable
-                    id={`ch-rm-${i}`}
-                    onClick={() => void mutate("remove", c)}
-                    className="rounded-md px-3 py-1 text-xs font-bold text-white/60 hover:bg-[var(--nb-accent)] hover:text-white"
+                    id={"ch-rm-" + i}
+                    onClick={() => void mutate("remove", channel)}
+                    disabled={workingChannel !== null}
+                    className="shrink-0 rounded-md px-3 py-1 text-xs font-bold text-white/60 hover:bg-[var(--nb-accent)] hover:text-white disabled:opacity-50"
                   >
-                    Remove
+                    {workingChannel === "remove:" + channel ? "Removing…" : "Remove"}
                   </Focusable>
                 </li>
               ))}
             </ul>
 
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
               <input
                 value={newChannel}
                 onChange={(e) => setNewChannel(e.target.value)}
-                placeholder="channel username or -100…"
-                className="min-w-0 flex-1 rounded-lg border border-white/15 bg-[var(--nb-surface-2)] px-4 py-2.5 text-sm outline-none placeholder:text-white/25 focus:border-white/40"
+                placeholder="Channel username or -100…"
+                aria-label="Telegram channel username or ID"
+                disabled={workingChannel !== null}
+                className="min-w-0 flex-1 rounded-lg border border-white/15 bg-[var(--nb-surface-2)] px-4 py-2.5 text-sm outline-none placeholder:text-white/25 focus:border-white/40 disabled:opacity-50"
               />
               <Focusable
                 id="ch-add"
                 onClick={() => newChannel.trim() && void mutate("add", newChannel.trim())}
-                className="rounded-lg bg-[var(--nb-accent)] px-5 py-2.5 text-sm font-bold hover:brightness-110"
+                disabled={!newChannel.trim() || workingChannel !== null}
+                className="rounded-lg bg-[var(--nb-accent)] px-5 py-2.5 text-sm font-bold hover:brightness-110 disabled:opacity-50"
               >
-                Add
+                {workingChannel?.startsWith("add:") ? "Adding…" : "Add"}
               </Focusable>
             </div>
-            {message && <p className="mt-3 text-xs text-white/60">{message}</p>}
+            {notice && (
+              <p
+                role={notice.kind === "error" ? "alert" : "status"}
+                className={"mt-3 rounded-lg p-3 text-xs " + (notice.kind === "error" ? "bg-rose-400/10 text-rose-200" : "bg-emerald-400/10 text-emerald-200")}
+              >
+                {notice.text}
+              </p>
+            )}
           </section>
 
-          {/* About */}
           <section className="rounded-xl border border-white/10 bg-[var(--nb-surface)] p-6 text-sm leading-relaxed text-white/60">
             <h2 className="mb-3 text-lg font-bold text-white/90">About</h2>
             <p>
@@ -235,7 +308,7 @@ export default function SettingsPage() {
             </p>
           </section>
         </div>
-      )}
+      ) : null}
     </div>
   );
 }
