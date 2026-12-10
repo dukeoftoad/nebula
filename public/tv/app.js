@@ -6,7 +6,7 @@
   var state = {
     view: "home", catalog: null, movie: null, movieId: 0, sources: null,
     sourcesNote: "", modal: "", token: "", title: "", playing: false,
-    pickerPosition: 0, genreId: 0, speed: 1,
+    pickerPosition: 0, genreId: 0, speed: 1, retrySource: null, retryPosition: 0,
     controlsVisible: true, buffering: true, current: 0, duration: 0,
     resumeAt: 0, lastSave: 0, ended: false, error: "", searchQuery: "",
     loading: false, pinError: "", pinRequired: false
@@ -242,8 +242,12 @@
     if (state.modal !== "sources") return;
     var list = state.sources, html = '<div class="modal"><div class="modal-panel"><h2>Choose your source</h2>' +
       '<p class="modal-caption">Choose a file to start playback. Quality and size are shown for each result.</p>';
-    if (list === null) html += '<div class="empty-state">Searching Telegram sources…</div>';
-    else if (!list.length) html += '<div class="notice">' + esc(state.sourcesNote || "No playable files found.") + '</div>';
+    if (state.loading) {
+      html += '<div class="notice">Connecting to Telegram and requesting the selected file…</div>';
+    } else if (state.sourcesNote) {
+      html += '<div class="notice error">' + esc(state.sourcesNote) + '</div>';
+    } else if (list === null) html += '<div class="empty-state">Searching Telegram sources…</div>';
+    else if (!list.length) html += '<div class="notice">No playable files found.</div>';
     else {
       var i, s;
       for (i = 0; i < list.length; i += 1) {
@@ -254,6 +258,9 @@
           (s.channel ? ' &nbsp; · &nbsp; @' + esc(s.channel) : "") + '</div></button>';
       }
     }
+    if (state.retrySource && !state.loading) {
+      html += '<div style="margin-top:12px">' + button("retry-source", "↻ &nbsp; Retry Telegram request", "primary") + '</div>';
+    }
     html += '<div style="margin-top:16px">' + button("close-modal", "Close") + '</div></div></div>';
     var old = document.getElementById("tv-modal");
     if (old) old.parentNode.removeChild(old);
@@ -263,10 +270,18 @@
   function chooseSource(source, position) {
     if (!source) return;
     if (source.kind === "bot-result") {
-      state.loading = true; renderModal();
+      state.loading = true;
+      state.retrySource = source;
+      state.retryPosition = Number(position) || 0;
+      renderModal();
       request("POST", "/api/telegram/select", { token: source.token }, function (status, data) {
         state.loading = false;
-        if (status !== 200 || !data.source) { state.sourcesNote = data.error || "Telegram did not return a playable file."; renderModal(); return; }
+        if (status !== 200 || !data.source) {
+          state.sourcesNote = data.error || "Telegram did not return a playable file.";
+          renderModal();
+          return;
+        }
+        state.retrySource = null;
         beginPlayback(data.source, position);
       });
       return;
@@ -324,7 +339,23 @@
       if (new Date().getTime() - state.lastSave > 5000) saveResume();
     });
     v.addEventListener("ended", function () {
-      state.ended = true; state.playing = false; saveResume();
+      var remaining = v.duration - v.currentTime;
+      var completionMargin = Math.max(3, Math.min(8, (v.duration || 0) * 0.01));
+      var reachedRealEnd = isFinite(v.duration) && v.duration > 0 && remaining <= completionMargin;
+      state.playing = false;
+      if (!reachedRealEnd) {
+        state.ended = false;
+        state.resumeAt = Math.max(0, v.currentTime || state.current);
+        state.error = "The stream stopped before the full video arrived. Your position is saved. Retry playback or choose another source.";
+        saveResume();
+        showBuffer(false);
+        text("tv-player-status", state.error);
+        showPrompt(true);
+        updatePlayButton();
+        return;
+      }
+      state.ended = true;
+      clearResume(state.movieId);
       text("tv-player-status", "Playback finished");
       showPrompt(true, "↻ &nbsp; Watch again");
       updatePlayButton();
@@ -336,7 +367,9 @@
       if (err && err.code === 2) message = "A network error interrupted playback. Check the connection and try again.";
       if (err && err.code === 3) message = "The TV could not decode this video or audio format. Try another source.";
       state.error = message;
-      showBuffer(false); text("tv-player-status", message); showPrompt(true, "Back to movie");
+      state.resumeAt = Math.max(0, v.currentTime || state.current);
+      if (state.resumeAt > 5) saveResume();
+      showBuffer(false); text("tv-player-status", message); showPrompt(true);
     });
     try { var result = v.play(); if (result && result.catch) result.catch(function () { showPrompt(true); }); }
     catch (e) { showPrompt(true); }
@@ -350,7 +383,14 @@
     var el = document.getElementById("tv-player-prompt");
     if (!el) return;
     el.style.display = show ? "block" : "none";
-    if (show) el.innerHTML = button(state.ended ? "resume-play" : (state.error ? "exit-player" : "resume-play"), label || (state.error ? "Back to movie" : "▶ &nbsp; Start playback"), "primary");
+    if (!show) return;
+    if (state.error) {
+      el.innerHTML = button("retry-playback", "↻ &nbsp; Retry playback", "primary") +
+        button("player-sources", "Choose another source") +
+        button("exit-player", "Back to details");
+      return;
+    }
+    el.innerHTML = button(state.ended ? "resume-play" : "resume-play", label || (state.ended ? "↻ &nbsp; Watch again" : "▶ &nbsp; Start playback"), "primary");
   }
   function updatePlayButton() { var el = document.querySelector('[data-action="toggle-play"]'); if (el) el.innerHTML = state.playing ? "Ⅱ" : "▶"; }
   function updateTime() {
@@ -467,6 +507,24 @@
     }
     playerModal("Playback speed", items, "speed");
   }
+  function retryPlayback() {
+    var position = currentVideo ? (currentVideo.currentTime || state.current) : state.resumeAt;
+    if (position > 5) saveResume();
+    if (progressTimer) clearInterval(progressTimer);
+    if (currentVideo) {
+      try { currentVideo.pause(); currentVideo.removeAttribute("src"); currentVideo.load(); } catch (e) {}
+    }
+    currentVideo = null;
+    state.resumeAt = Math.max(0, position);
+    state.error = "";
+    state.ended = false;
+    state.playing = false;
+    state.buffering = true;
+    state.lastSave = 0;
+    state.modal = "";
+    renderPlayer();
+  }
+
   function exitPlayer() {
     saveResume();
     if (progressTimer) clearInterval(progressTimer);
@@ -562,6 +620,10 @@
       showPrompt(false); showControls();
     }
     else if (action === "exit-player") exitPlayer();
+    else if (action === "retry-playback") retryPlayback();
+    else if (action === "retry-source") {
+      if (!state.loading && state.retrySource) chooseSource(state.retrySource, state.retryPosition);
+    }
     else if (action === "toggle-play") { if (currentVideo) { if (currentVideo.paused) currentVideo.play(); else currentVideo.pause(); showControls(); } }
     else if (action === "seek-back") seek(-10);
     else if (action === "seek-forward") seek(10);
