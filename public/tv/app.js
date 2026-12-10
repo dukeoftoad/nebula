@@ -313,7 +313,7 @@
       '<div class="buffering" id="tv-buffer"></div><div class="player-prompt" id="tv-player-prompt">' + button("resume-play", "▶ &nbsp; Start playback", "primary") + '</div>' +
       '<div class="player-bottom" id="tv-player-controls"><div class="seek-line"><div class="seek-fill" id="tv-seek-fill"></div><button class="seek-hit" data-action="seek-bar" aria-label="Seek"></button></div>' +
       '<div class="player-times" id="tv-player-times">0:00 &nbsp; / &nbsp; --:--</div><div class="player-controls-row">' +
-      button("seek-back", "↶ 10s") + button("toggle-play", "Ⅱ", "play") + button("seek-forward", "10s ↷") + button("speed", "1×") +
+      button("seek-back", "−10s", "seek-control") + button("toggle-play", "Ⅱ", "play") + button("seek-forward", "+10s", "seek-control") + button("speed", "1×") +
       button("audio", "Audio", "", 'id="tv-audio-button" style="display:none"') +
       button("subtitles", "Subtitles", "", 'id="tv-sub-button" style="display:none"') +
       button("player-sources", "Sources") + button("exit-player", "Exit") +
@@ -439,9 +439,42 @@
     }, 5500);
   }
   function seek(delta) {
-    if (!currentVideo || !currentVideo.duration || !isFinite(currentVideo.duration)) return;
-    currentVideo.currentTime = Math.max(0, Math.min(currentVideo.duration - 0.5, currentVideo.currentTime + delta));
-    showControls(); updateTime();
+    var v = currentVideo, target, range, i, found = false;
+    if (!v) return;
+    target = Math.max(0, (isFinite(v.currentTime) ? v.currentTime : state.current) + delta);
+    if (isFinite(v.duration) && v.duration > 0) {
+      target = Math.min(Math.max(0, v.duration - 0.25), target);
+    } else if (v.seekable && v.seekable.length) {
+      for (i = 0; i < v.seekable.length; i += 1) {
+        range = v.seekable;
+        if (target >= range.start(i) - 0.5 && target <= range.end(i)) {
+          target = Math.max(range.start(i), Math.min(range.end(i) - 0.25, target));
+          found = true;
+          break;
+        }
+      }
+      if (!found) {
+        range = v.seekable;
+        target = delta < 0 ? range.start(0) : range.end(range.length - 1) - 0.25;
+      }
+    } else {
+      text("tv-player-status", "Seeking is not available for this stream yet.");
+      showControls();
+      return;
+    }
+    try {
+      if (typeof v.fastSeek === "function") v.fastSeek(target);
+      else v.currentTime = target;
+      state.current = target;
+      state.resumeAt = target;
+      state.error = "";
+      updateTime();
+      text("tv-player-status", (delta < 0 ? "Back 10 seconds · " : "Forward 10 seconds · ") + clock(target));
+    } catch (e) {
+      try { v.currentTime = target; }
+      catch (ignored) { text("tv-player-status", "This stream does not support seeking at the moment."); }
+    }
+    showControls();
   }
   function playerModal(title, items, type) {
     var html = '<div class="modal"><div class="modal-panel"><h2>' + esc(title) + '</h2><p class="modal-caption">Select an option using the remote.</p>';
@@ -680,8 +713,9 @@
         if (target && target.getAttribute && target.getAttribute("data-action") === "seek-bar" && (key === 37 || key === 39)) {
           event.preventDefault(); seek(key === 37 ? -10 : 10); return;
         }
-        if (key === 37 && !state.controlsVisible) { event.preventDefault(); seek(-10); return; }
-        if (key === 39 && !state.controlsVisible) { event.preventDefault(); seek(10); return; }
+        if ((key === 37 || key === 39) && (!state.controlsVisible || !target || target.tagName === "VIDEO" || target === document.body)) {
+          event.preventDefault(); seek(key === 37 ? -10 : 10); return;
+        }
         if (key === 13 || key === 32) {
           if (!state.controlsVisible) { event.preventDefault(); showControls(); return; }
         }
