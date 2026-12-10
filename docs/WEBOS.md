@@ -70,6 +70,27 @@ shell always points at your server.
 Retail TVs cannot install arbitrary IPKs without Dev Mode. Distributing via
 the LG Seller Store requires LG review — unnecessary for a personal app.
 
+## Switching embedded audio tracks
+
+Nebula's player has an **Audio** control when the current video exposes more
+than one embedded audio track. Choose a track such as English, Telugu, or
+Hindi while the movie is playing; Nebula switches the track in the same file,
+keeps the playback position, and does not request another Telegram source.
+
+The player uses the standard `HTMLVideoElement.audioTracks` interface and
+enables only the selected track. LG's webOS developer community confirms this
+interface on webOS TV 3.0 and later:
+https://forum.webostv.developer.lge.com/t/video-multi-audio/24156
+
+**Compatibility notes:**
+- The selector appears only when the TV browser reports at least two audio
+  tracks. If it is absent, the browser may not expose the file's track list.
+- Track switching depends on the media container, codecs, and audio-track
+  metadata. A file containing multiple tracks is not enough if the TV cannot
+  decode its audio formats.
+- Test with the actual LG TV and a known multi-audio file. Emulator behavior
+  is not a substitute for device testing.
+
 ## Video codecs on webOS (important for 4K)
 
 From LG's official AV specifications (webostv.developer.lge.com):
