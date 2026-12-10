@@ -378,9 +378,11 @@
       if (err && err.code === 2) message = "A network error interrupted playback. Check the connection and try again.";
       if (err && err.code === 3) message = "The TV could not decode this video or audio format. Try another source.";
       state.error = message;
+      state.ended = false;
+      state.playing = false;
       state.resumeAt = Math.max(0, v.currentTime || state.current);
       if (state.resumeAt > 5) saveResume();
-      showBuffer(false); text("tv-player-status", message); showPrompt(true);
+      showBuffer(false); text("tv-player-status", message); updatePlayButton(); showControls(); showPrompt(true);
     });
     try { var result = v.play(); if (result && result.catch) result.catch(function () { showPrompt(true); }); }
     catch (e) { showPrompt(true); }
