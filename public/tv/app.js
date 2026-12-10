@@ -260,6 +260,8 @@
     }
     if (state.retrySource && !state.loading) {
       html += '<div style="margin-top:12px">' + button("retry-source", "↻ &nbsp; Retry Telegram request", "primary") + '</div>';
+    } else if (list && !list.length && !state.loading) {
+      html += '<div style="margin-top:12px">' + button("retry-source-search", "↻ &nbsp; Retry source search", "primary") + '</div>';
     }
     html += '<div style="margin-top:16px">' + button("close-modal", "Close") + '</div></div></div>';
     var old = document.getElementById("tv-modal");
@@ -623,6 +625,9 @@
     else if (action === "retry-playback") retryPlayback();
     else if (action === "retry-source") {
       if (!state.loading && state.retrySource) chooseSource(state.retrySource, state.retryPosition);
+    }
+    else if (action === "retry-source-search") {
+      if (!state.loading) openSources();
     }
     else if (action === "toggle-play") { if (currentVideo) { if (currentVideo.paused) currentVideo.play(); else currentVideo.pause(); showControls(); } }
     else if (action === "seek-back") seek(-10);
