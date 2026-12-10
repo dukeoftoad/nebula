@@ -1,9 +1,9 @@
 /**
  * Telegram MTProto client (teleproto) singleton.
  *
- * The client is cached on globalThis so warm server invocations / a long-lived
- * self-hosted process reuse a single MTProto connection instead of
- * handshaking on every request. Cold starts reconnect from the StringSession.
+ * Warm Vercel instances can outlive their Telegram socket. Always verify the
+ * cached transport before returning it, reconnect stale instances, and let
+ * teleproto recover from drops during long searches and media downloads.
  */
 import { TelegramClient } from "teleproto";
 import { StringSession } from "teleproto/sessions";
@@ -29,40 +29,76 @@ interface Cache {
 const g = globalThis as unknown as { __nbTg?: Cache };
 const cache: Cache = (g.__nbTg ??= { entities: new Map(), messages: new Map() });
 
-const isServerless = Boolean(process.env.VERCEL || process.env.NETLIFY);
+function createClient(): TelegramClient {
+  const apiId = Number(process.env.TELEGRAM_API_ID);
+  const apiHash = process.env.TELEGRAM_API_HASH!.trim();
+  const session = new StringSession(process.env.TELEGRAM_SESSION!.trim());
+  const logger = new Logger("error" as unknown as ConstructorParameters<typeof Logger>[0]);
+
+  return new TelegramClient(session, apiId, apiHash, {
+    connectionRetries: 5,
+    reconnectRetries: 10,
+    retryDelay: 1000,
+    timeout: 20,
+    baseLogger: logger,
+    // Keep reconnect enabled on Vercel too. API routes can outlive idle sockets.
+    autoReconnect: true,
+    downloadRetries: 5,
+  });
+}
 
 export function getTelegramClient(): Promise<TelegramClient> {
   if (!isTelegramConfigured()) {
     return Promise.reject(new TelegramNotConfiguredError());
   }
-  if (cache.client) return Promise.resolve(cache.client);
   if (cache.connecting) return cache.connecting;
 
-  const apiId = Number(process.env.TELEGRAM_API_ID);
-  const apiHash = process.env.TELEGRAM_API_HASH!.trim();
-  const session = new StringSession(process.env.TELEGRAM_SESSION!.trim());
+  const pending = (async () => {
+    if (cache.client) {
+      const existing = cache.client;
+      if (existing.connected) return existing;
 
-  cache.connecting = (async () => {
-    // LogLevel is a string enum at runtime ("error"); its TS enum type isn't
-    // re-exported by the package root, hence the cast.
-    const logger = new Logger("error" as unknown as ConstructorParameters<typeof Logger>[0]);
-    const client = new TelegramClient(session, apiId, apiHash, {
-      connectionRetries: 3,
-      retryDelay: 800,
-      timeout: 12,
-      baseLogger: logger,
-      autoReconnect: !isServerless,
-    });
-    await client.connect();
+      try {
+        const reconnected = await existing.connect();
+        if (reconnected && existing.connected) return existing;
+      } catch (err) {
+        console.warn(
+          "[nebula] Telegram transport reconnect failed; creating a fresh client:",
+          err instanceof Error ? err.message : String(err)
+        );
+      }
+
+      try {
+        await existing.disconnect();
+      } catch {
+        // The stale transport may already be disposed.
+      }
+      cache.client = undefined;
+    }
+
+    const client = createClient();
+    const connected = await client.connect();
+    if (!connected || !client.connected) {
+      try {
+        await client.disconnect();
+      } catch {
+        // Preserve the connection failure as the useful error.
+      }
+      throw new Error("Could not establish a Telegram connection. Please retry.");
+    }
+
     cache.client = client;
     return client;
   })();
 
-  cache.connecting.catch(() => {
-    cache.connecting = undefined;
+  cache.connecting = pending;
+  pending.finally(() => {
+    if (cache.connecting === pending) cache.connecting = undefined;
+  }).catch(() => {
+    // The caller receives the original rejection.
   });
 
-  return cache.connecting;
+  return pending;
 }
 
 export function telegramCache(): Cache {
