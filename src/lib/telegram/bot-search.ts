@@ -211,11 +211,24 @@ function startLinksFromMessage(message: Api.Message): Array<{ link: BotStartLink
       ? text.slice(entity.offset, entity.offset! + entity.length!)
       : "";
     const url = entity.url ?? displayText;
-    add(url, displayText || text);
+    // Bots often label a deep link with generic text such as "Open file".
+    // Keep the surrounding message as the file label in that case.
+    add(url, hasVideoHint(displayText) ? displayText : (text || displayText));
   }
   const inlineUrls = text.match(/(?:https?:\/\/(?:t\.me|telegram\.me|telegram\.dog)\/[^\s<>"']+|tg:\/\/resolve\?[^\s<>"']+)/gi) ?? [];
   for (const rawUrl of inlineUrls) add(rawUrl.replace(/[.,;!?)}\]]+$/, ""), text);
   return found;
+}
+
+function hasExplicitStartButton(message: Api.Message): boolean {
+  const markup = (message as unknown as { replyMarkup?: { rows?: Array<{ buttons?: unknown[] }> } }).replyMarkup;
+  for (const row of markup?.rows ?? []) {
+    for (const rawButton of row.buttons ?? []) {
+      const button = rawButton as { text?: string };
+      if (/^\s*\/?start(?:@[a-zA-Z][a-zA-Z0-9_]{4,31})?\s*$/i.test(button.text ?? "")) return true;
+    }
+  }
+  return false;
 }
 
 function selectionsFromMessage(message: Api.Message, bot: string): MediaSource[] {
@@ -329,11 +342,7 @@ function documentKey(message: Api.Message): string | null {
   return message.id + ":" + documentId;
 }
 
-async function existingDocumentKeys(
-  client: Awaited<ReturnType<typeof getTelegramClient>>,
-  entity: unknown
-): Promise<Set<string>> {
-  const messages = await client.getMessages(entity as Parameters<typeof client.getMessages>[0], { limit: 50 });
+function documentKeysFromMessages(messages: unknown[]): Set<string> {
   const keys = new Set<string>();
   for (const item of messages) {
     if (!(item instanceof Api.Message)) continue;
@@ -341,6 +350,14 @@ async function existingDocumentKeys(
     if (key) keys.add(key);
   }
   return keys;
+}
+
+async function existingDocumentKeys(
+  client: Awaited<ReturnType<typeof getTelegramClient>>,
+  entity: unknown
+): Promise<Set<string>> {
+  const messages = await client.getMessages(entity as Parameters<typeof client.getMessages>[0], { limit: 50 });
+  return documentKeysFromMessages(messages);
 }
 
 /** Performs Telegram's native deep-link Start action, including its start parameter. */
@@ -376,7 +393,25 @@ export async function selectTelegramBotResult(token: string): Promise<MediaSourc
 
   let activeBot = selection.bot;
   let entity = await getEntity(activeBot);
-  let existingDocuments = await existingDocumentKeys(client, entity);
+  const beforeSelection = await client.getMessages(
+    entity as Parameters<typeof client.getMessages>[0],
+    { limit: 50 }
+  );
+  let existingDocuments = documentKeysFromMessages(beforeSelection);
+  const originalResultMessage = beforeSelection.find(
+    (item): item is Api.Message => item instanceof Api.Message && item.id === selection.messageId
+  );
+  // Remember the original keyboard so we can detect a newly revealed Start
+  // button or deep link when the bot edits the result message in place.
+  const originalStartLinks = new Set(
+    originalResultMessage
+      ? startLinksFromMessage(originalResultMessage).map(({ link }) => link.bot.toLowerCase() + ":" + link.startParam)
+      : []
+  );
+  const originallyHadStartButton = originalResultMessage
+    ? hasExplicitStartButton(originalResultMessage)
+    : false;
+
   let startLink: BotStartLink | null = selection.action === "start"
     ? { bot: selection.startBot!, startParam: selection.startParam! }
     : null;
@@ -414,23 +449,40 @@ export async function selectTelegramBotResult(token: string): Promise<MediaSourc
       if (key && !existingDocuments.has(key)) return sourceFor(activeBot, doc);
     }
 
-    // A callback can edit its reply or post a follow-up containing the actual
-    // t.me/... ?start=... link. Follow that link just like Telegram's Start button.
+    // A callback can edit its original result message or post a follow-up
+    // containing a deep link or a plain Start reply-keyboard button.
     if (!startLink) {
       for (const message of candidates) {
-        if (message.id <= selection.messageId) continue;
-        const links = startLinksFromMessage(message);
+        const isEditedOriginal = message.id === selection.messageId;
+        const isNewFollowUp = message.id > selection.messageId;
+        if (!isEditedOriginal && !isNewFollowUp) continue;
+
+        const links = startLinksFromMessage(message).filter(({ link }) => {
+          const key = link.bot.toLowerCase() + ":" + link.startParam;
+          return !isEditedOriginal || !originalStartLinks.has(key);
+        });
         const selectedLabel = selection.label.trim().toLowerCase();
         const followUp = links.find((item) => item.label.trim().toLowerCase() === selectedLabel) ??
           links.find((item) => hasVideoHint(item.label)) ?? links[0];
-        if (!followUp) continue;
 
-        startLink = followUp.link;
-        activeBot = startLink.bot;
-        entity = await getEntity(activeBot);
-        existingDocuments = await existingDocumentKeys(client, entity);
-        await startBotFromLink(client, startLink, entity);
-        break;
+        if (followUp) {
+          startLink = followUp.link;
+          activeBot = startLink.bot;
+          entity = await getEntity(activeBot);
+          existingDocuments = await existingDocumentKeys(client, entity);
+          await startBotFromLink(client, startLink, entity);
+          break;
+        }
+
+        // In some bots the selected message is edited to show a plain Start
+        // button with no URL. Pressing it is equivalent to sending /start.
+        const hasNewStartButton = hasExplicitStartButton(message) &&
+          (isNewFollowUp || (isEditedOriginal && !originallyHadStartButton));
+        if (hasNewStartButton) {
+          startLink = { bot: activeBot, startParam: "" };
+          await startBotFromLink(client, startLink, entity);
+          break;
+        }
       }
     }
     await delay(POLL_MS);
