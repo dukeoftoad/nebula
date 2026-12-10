@@ -33,6 +33,12 @@ npm i -g @webos-tools/cli
 The package is written to `webos/build/*.ipk`. Use your deployment's root
 URL, without adding `/tv`; the script adds that path automatically.
 
+**Codespaces / GitHub Actions:** open the repository's Actions tab, choose
+**Package LG webOS app**, select **Run workflow**, and enter your public
+Vercel deployment root URL. Download the resulting `nebula-webos-ipk` artifact
+from the completed run. This avoids needing a local Node.js installation
+just to build the IPK.
+
 ## 3. Install on the LG TV
 
 1. Open the LG Content Store and install **Developer Mode**.
