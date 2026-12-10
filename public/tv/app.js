@@ -313,7 +313,7 @@
       '<div class="buffering" id="tv-buffer"></div><div class="player-prompt" id="tv-player-prompt">' + button("resume-play", "▶ &nbsp; Start playback", "primary") + '</div>' +
       '<div class="player-bottom" id="tv-player-controls"><div class="seek-line"><div class="seek-fill" id="tv-seek-fill"></div><button class="seek-hit" data-action="seek-bar" aria-label="Seek"></button></div>' +
       '<div class="player-times" id="tv-player-times">0:00 &nbsp; / &nbsp; --:--</div><div class="player-controls-row">' +
-      button("seek-back", "−10s", "seek-control") + button("toggle-play", "Ⅱ", "play") + button("seek-forward", "+10s", "seek-control") + button("speed", "1×") +
+      button("seek-back", "−10s", "seek-control") + button("toggle-play", "PAUSE", "play", 'aria-label="Pause playback" title="Pause playback"') + button("seek-forward", "+10s", "seek-control") + button("speed", "1×") +
       button("audio", "Audio", "", 'id="tv-audio-button" style="display:none"') +
       button("subtitles", "Subtitles", "", 'id="tv-sub-button" style="display:none"') +
       button("player-sources", "Sources") + button("exit-player", "Exit") +
@@ -405,7 +405,7 @@
     }
     el.innerHTML = button(state.ended ? "resume-play" : "resume-play", label || (state.ended ? "↻ &nbsp; Watch again" : "▶ &nbsp; Start playback"), "primary");
   }
-  function updatePlayButton() { var el = document.querySelector('[data-action="toggle-play"]'); if (el) el.innerHTML = state.playing ? "Ⅱ" : "▶"; }
+  function updatePlayButton() { var el = document.querySelector(\'[data-action="toggle-play"]\'); if (el) { var label = state.playing ? "PAUSE" : "PLAY"; el.textContent = label; el.setAttribute("aria-label", state.playing ? "Pause playback" : "Play playback"); el.setAttribute("title", state.playing ? "Pause playback" : "Play playback"); } }
   function updateTime() {
     var fill = document.getElementById("tv-seek-fill");
     if (fill) fill.style.width = (state.duration > 0 ? Math.min(100, state.current / state.duration * 100) : 0) + "%";
