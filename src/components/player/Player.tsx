@@ -20,6 +20,96 @@ import type { MediaSource } from "@/lib/types";
 
 const HIDE_AFTER_MS = 4000;
 
+type AudioTrackLike = {
+  label?: string;
+  language?: string;
+  enabled: boolean;
+};
+
+type AudioTrackListLike = EventTarget & {
+  length: number;
+  [index: number]: AudioTrackLike;
+};
+
+type VideoWithAudioTracks = HTMLVideoElement & {
+  audioTracks?: AudioTrackListLike;
+};
+
+interface AudioTrackOption {
+  index: number;
+  label: string;
+  language: string;
+  enabled: boolean;
+}
+
+const LANGUAGE_NAMES: Record<string, string> = {
+  en: "English", eng: "English",
+  hi: "Hindi", hin: "Hindi",
+  te: "Telugu", tel: "Telugu",
+  ta: "Tamil", tam: "Tamil",
+  ml: "Malayalam", mal: "Malayalam",
+  kn: "Kannada", kan: "Kannada",
+  bn: "Bengali", ben: "Bengali",
+  mr: "Marathi", mar: "Marathi",
+  ur: "Urdu", urd: "Urdu",
+  pa: "Punjabi", pan: "Punjabi",
+  ar: "Arabic", ara: "Arabic",
+  fr: "French", fra: "French", fre: "French",
+  de: "German", deu: "German", ger: "German",
+  es: "Spanish", spa: "Spanish",
+  it: "Italian", ita: "Italian",
+  ja: "Japanese", jpn: "Japanese",
+  ko: "Korean", kor: "Korean",
+  zh: "Chinese", zho: "Chinese", chi: "Chinese",
+  ru: "Russian", rus: "Russian",
+  pt: "Portuguese", por: "Portuguese",
+};
+
+function languageLabel(code: string): string {
+  const value = code.trim();
+  if (!value) return "";
+  const normalized = value.toLowerCase().replace(/_/g, "-");
+  const base = normalized.split("-")[0];
+  const known = LANGUAGE_NAMES[normalized] ?? LANGUAGE_NAMES[base];
+  if (known) return known;
+
+  try {
+    if (typeof Intl.DisplayNames === "function") {
+      return new Intl.DisplayNames(["en"], { type: "language" }).of(normalized) ?? value;
+    }
+  } catch {
+    // Older TV browsers may not implement Intl.DisplayNames.
+  }
+  return value;
+}
+
+function readAudioTracks(video: HTMLVideoElement): AudioTrackOption[] {
+  const tracks = (video as VideoWithAudioTracks).audioTracks;
+  if (!tracks || typeof tracks.length !== "number" || tracks.length <= 0) return [];
+
+  return Array.from({ length: tracks.length }, (_, index) => {
+    const track = tracks[index];
+    const rawLanguage = (track.language ?? "").trim();
+    const friendlyLanguage = languageLabel(rawLanguage);
+    const rawLabel = (track.label ?? "").trim();
+    const labelIsLanguage =
+      rawLabel.toLowerCase() === rawLanguage.toLowerCase() ||
+      rawLabel.toLowerCase() === friendlyLanguage.toLowerCase();
+    const label =
+      friendlyLanguage && rawLabel && !labelIsLanguage &&
+      !rawLabel.toLowerCase().includes(friendlyLanguage.toLowerCase())
+        ? `${friendlyLanguage} · ${rawLabel}`
+        : rawLabel || friendlyLanguage || `Audio track ${index + 1}`;
+
+    return {
+      index,
+      label,
+      language: rawLanguage,
+      enabled: Boolean(track.enabled),
+    };
+  });
+}
+
 export function Player({
   movieId,
   title,
@@ -50,13 +140,40 @@ export function Player({
   const [selectingSource, setSelectingSource] = useState(false);
   const [selectSourceError, setSelectSourceError] = useState<string | null>(null);
   const [ended, setEnded] = useState(false);
+  const [audioOpen, setAudioOpen] = useState(false);
+  const [audioTracks, setAudioTracks] = useState<AudioTrackOption[]>([]);
 
   /* ---------- controls auto-hide ---------- */
   // Track overlay state in a ref so timer callbacks see the latest value
   const sourcesOpenRef = useRef(false);
   useEffect(() => {
-    sourcesOpenRef.current = sourcesOpen;
-  }, [sourcesOpen]);
+    sourcesOpenRef.current = sourcesOpen || audioOpen;
+  }, [sourcesOpen, audioOpen]);
+
+  /* ---------- embedded audio tracks ---------- */
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+
+    setAudioTracks([]);
+    const refresh = () => setAudioTracks(readAudioTracks(video));
+    const tracks = (video as VideoWithAudioTracks).audioTracks;
+
+    refresh();
+    video.addEventListener("loadedmetadata", refresh);
+    video.addEventListener("canplay", refresh);
+    tracks?.addEventListener("addtrack", refresh);
+    tracks?.addEventListener("removetrack", refresh);
+    tracks?.addEventListener("change", refresh);
+
+    return () => {
+      video.removeEventListener("loadedmetadata", refresh);
+      video.removeEventListener("canplay", refresh);
+      tracks?.removeEventListener("addtrack", refresh);
+      tracks?.removeEventListener("removetrack", refresh);
+      tracks?.removeEventListener("change", refresh);
+    };
+  }, [token]);
 
   const poke = useCallback(() => {
     setControlsVisible(true);
@@ -143,7 +260,10 @@ export function Player({
       if (isBack) {
         e.preventDefault();
         e.stopPropagation();
-        if (sourcesOpen) {
+        if (audioOpen) {
+          setAudioOpen(false);
+          setControlsVisible(true);
+        } else if (sourcesOpen) {
           setSourcesOpen(false);
           setControlsVisible(true);
         } else {
@@ -153,7 +273,7 @@ export function Player({
       }
 
       if (e.key === "Enter" || e.key === " ") {
-        if (sourcesOpen) return; // overlay buttons handle activation
+        if (sourcesOpen || audioOpen) return; // overlay buttons handle activation
         const active = document.activeElement as HTMLElement | null;
         const onControl =
           controlsVisible && active?.dataset?.focusId != null && active !== document.body;
@@ -194,7 +314,7 @@ export function Player({
     document.addEventListener("keydown", onKeydown, true);
     return () => document.removeEventListener("keydown", onKeydown, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [controlsVisible, sourcesOpen, poke]);
+  }, [controlsVisible, sourcesOpen, audioOpen, poke]);
 
   function togglePlay() {
     const v = videoRef.current;
@@ -209,6 +329,25 @@ export function Player({
     if (v && v.duration && isFinite(v.duration)) {
       v.currentTime = Math.max(0, Math.min(v.duration - 0.5, v.currentTime + delta));
     }
+    poke();
+  }
+
+  function openAudioTracks() {
+    setControlsVisible(true);
+    setAudioOpen(true);
+    poke();
+  }
+
+  function selectAudioTrack(index: number) {
+    const video = videoRef.current as VideoWithAudioTracks | null;
+    const tracks = video?.audioTracks;
+    if (!tracks || index < 0 || index >= tracks.length) return;
+
+    // Disable all tracks before enabling the chosen one to avoid mixing audio.
+    for (let i = 0; i < tracks.length; i++) tracks[i].enabled = i === index;
+    setAudioTracks(readAudioTracks(video));
+    setAudioOpen(false);
+    setControlsVisible(true);
     poke();
   }
 
@@ -431,6 +570,16 @@ export function Player({
           >
             Sources / Quality
           </Focusable>
+          {audioTracks.length > 1 && (
+            <Focusable
+              id="player-audio"
+              onClick={openAudioTracks}
+              className="max-w-[28vw] truncate rounded-md px-4 py-2.5 text-sm font-bold hover:bg-white/15"
+              ariaLabel={`Audio language: ${audioTracks.find((track) => track.enabled)?.label ?? "Select"}`}
+            >
+              Audio · {audioTracks.find((track) => track.enabled)?.label ?? "Select"}
+            </Focusable>
+          )}
           <Focusable
             id="player-exit"
             onClick={() => router.back()}
@@ -488,6 +637,57 @@ export function Player({
                 </p>
               )}
               {sources === null && <div className="spinner mx-auto my-6" />}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {audioOpen && (
+        <div className="overlay-backdrop flex items-center justify-center">
+          <div className="fade-in w-full max-w-2xl rounded-xl border border-white/10 bg-[var(--nb-surface)] p-6">
+            <h2 className="mb-1 text-xl font-black">Audio language</h2>
+            <p className="mb-5 text-xs text-white/50">
+              Switch the audio track in this file without restarting playback.
+            </p>
+            <div className="no-scrollbar max-h-[50vh] space-y-2 overflow-y-auto pr-1">
+              {audioTracks.map((track) => (
+                <Focusable
+                  key={track.index}
+                  id={`audio-track-${track.index}`}
+                  autoFocus={
+                    track.enabled ||
+                    (!audioTracks.some((item) => item.enabled) && track.index === 0)
+                  }
+                  onClick={() => selectAudioTrack(track.index)}
+                  className={`flex w-full items-center justify-between gap-4 rounded-lg border p-4 text-left ${
+                    track.enabled
+                      ? "border-[var(--nb-accent)] bg-[var(--nb-surface-2)]"
+                      : "border-white/10 bg-[var(--nb-surface-2)]/60 hover:bg-[var(--nb-surface-2)]"
+                  }`}
+                  ariaLabel={`Select ${track.label}`}
+                >
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-semibold text-white/90">{track.label}</p>
+                    <p className="mt-1 text-xs text-white/50">
+                      {track.enabled ? "Currently selected" : "Press OK to switch"}
+                    </p>
+                  </div>
+                  {track.enabled && (
+                    <span className="shrink-0 text-xs font-bold text-[var(--nb-accent)]">
+                      ✓ Playing
+                    </span>
+                  )}
+                </Focusable>
+              ))}
+            </div>
+            <div className="mt-4 flex justify-end">
+              <Focusable
+                id="player-audio-close"
+                onClick={() => setAudioOpen(false)}
+                className="rounded-md bg-white/10 px-4 py-2 text-sm font-bold hover:bg-white/20"
+              >
+                Close
+              </Focusable>
             </div>
           </div>
         </div>
