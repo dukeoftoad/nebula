@@ -136,3 +136,6 @@ button:disabled { opacity:.55; cursor:default; }
   .player-controls-row { -ms-flex-wrap:wrap; flex-wrap:wrap; }
   .player-controls-row .tv-btn { min-width:58px; font-size:12px; margin-bottom:6px; }
 }
+
+/* Keep recovery actions separated and easy to select with the Magic Remote. */
+.player-prompt .tv-btn { margin: 0 8px 10px; }
