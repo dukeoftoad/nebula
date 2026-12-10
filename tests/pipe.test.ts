@@ -35,7 +35,7 @@ async function collect(stream: ReadableStream<Uint8Array>): Promise<{ bytes: num
 
 describe("iteratorToStream", () => {
   it("pipes all chunks", async () => {
-    const stream = iteratorToStream(makeIter([kb(1), kb(2), kb(3)]), { capBytes: 1024 * 1024 });
+    const stream = iteratorToStream(makeIter([kb(1), kb(2), kb(3)]), { capBytes: 6 * 1024 });
     const res = await collect(stream);
     expect(res.bytes).toBe(6 * 1024);
     expect(res.chunks).toBe(3);
