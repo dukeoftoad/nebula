@@ -100,3 +100,39 @@ button { cursor: pointer; }
   .detail-poster { width: 170px; height: 255px; margin-right: 24px; }
   .detail-copy h1 { font-size: 30px; }
 }
+
+.player-prompt { position:absolute; z-index:7; left:0; top:0; right:0; bottom:0; display:none; text-align:center; padding-top:42vh; background:rgba(0,0,0,.13); }
+.player-prompt .tv-btn { min-width:190px; padding:17px 28px; font-size:18px; box-shadow:0 8px 35px rgba(0,0,0,.5); }
+.player-screen .player-title { max-width:72%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.player-screen .tv-btn { min-height:52px; }
+.player-screen .tv-btn:focus { outline-width:3px; outline-offset:4px; }
+.player-screen .player-bottom.controls-hidden { display:none; }
+#tv-player-modal { position:absolute; z-index:12; }
+#tv-player-status { max-width:70%; }
+#tv-modal .modal-panel { max-height:82%; }
+.source-item:focus { background:#263449; }
+button:disabled { opacity:.55; cursor:default; }
+@media screen and (max-width: 1100px) {
+  .hero { height:420px; min-height:420px; }
+  .hero-content { width:70%; }
+  .player-controls-row .tv-btn { min-width:60px; margin-right:6px; padding-left:13px; padding-right:13px; }
+}
+@media screen and (max-width: 700px) {
+  .top-status { display:none; }
+  .topbar { padding-left:3%; padding-right:3%; }
+  .logo { margin-right:14px; }
+  .nav button { margin-right:2px; padding:10px 8px; }
+  .hero-content { width:90%; left:5%; bottom:30px; }
+  .hero h1 { font-size:31px; }
+  .overview { font-size:14px; }
+  .movie-card { width:190px; margin-right:10px; }
+  .movie-art { height:107px; }
+  .detail-inner { display:block; }
+  .detail-poster { width:115px; height:172px; margin:0 0 18px; }
+  .detail-copy h1 { font-size:28px; }
+  .player-top { padding:18px 4% 50px; }
+  .player-title { font-size:18px; }
+  .player-bottom { padding:45px 3% 18px; }
+  .player-controls-row { -ms-flex-wrap:wrap; flex-wrap:wrap; }
+  .player-controls-row .tv-btn { min-width:58px; font-size:12px; margin-bottom:6px; }
+}
