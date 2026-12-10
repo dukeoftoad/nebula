@@ -1,4 +1,6 @@
-@import "tailwindcss";
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
 
 /* ============================================================
    Nebula — Netflix-style dark theme tuned for TV (10-foot UI)
