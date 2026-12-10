@@ -140,7 +140,7 @@ async function recentIncoming(
     .sort((a, b) => a.id - b.id);
 }
 
-/** Sends the movie title as a normal message and watches for bot replies. */
+/** Sends the movie title as a normal message and collects the bot's complete first result batch. */
 export async function searchWithTelegramBot(title: string): Promise<MediaSource[]> {
   const configuredBot = await getTelegramSearchBotAsync();
   if (!configuredBot) return [];
@@ -149,29 +149,60 @@ export async function searchWithTelegramBot(title: string): Promise<MediaSource[
   const entity = await getEntity(bot);
   const sent = await client.sendMessage(entity as Parameters<typeof client.sendMessage>[0], { message: title });
   const deadline = Date.now() + SEARCH_WAIT_MS;
+  const results = new Map<string, MediaSource>();
+  let quietUntil = 0;
+
   while (Date.now() < deadline) {
     const messages = await recentIncoming(client, entity, sent.id);
-    const results: MediaSource[] = [];
     for (const message of messages) {
       const doc = extractDocument(message);
-      if (doc) results.push(sourceFor(bot, doc));
-      results.push(...selectionsFromMessage(message, bot));
+      if (doc) {
+        const source = sourceFor(bot, doc);
+        results.set("document:" + doc.messageId, source);
+      }
+      for (const source of selectionsFromMessage(message, bot)) {
+        results.set(source.token, source);
+      }
     }
-    if (results.length) return results.slice(0, 20);
+
+    // Bots often send the text result and its quality buttons as separate
+    // Telegram updates. Keep collecting briefly after the first useful reply.
+    if (results.size > 0) {
+      if (quietUntil === 0) quietUntil = Date.now() + 1800;
+      if (Date.now() >= quietUntil) break;
+    }
     await delay(POLL_MS);
   }
+
+  if (results.size > 0) return [...results.values()].slice(0, 20);
   throw new Error("The Telegram search bot did not return a video or selectable result. Check its username and that your Telegram account has started it.");
 }
 
-/** Invokes a result button, then waits for a document delivered into that bot chat. */
+/** Invokes a result button, then waits only for a newly delivered/edited video document. */
 export async function selectTelegramBotResult(token: string): Promise<MediaSource> {
   const selection = verifySelection(token);
   if (!selection) throw new Error("This search result expired. Search for the movie again.");
   const client = await getTelegramClient();
   const entity = await getEntity(selection.bot);
+
+  // Record documents already in the chat so a previous movie result can never
+  // be mistaken for the file requested by this button.
+  const before = await client.getMessages(entity as Parameters<typeof client.getMessages>[0], { limit: 50 });
+  const existingDocuments = new Set<string>();
+  for (const item of before) {
+    if (!(item instanceof Api.Message)) continue;
+    const doc = extractDocument(item);
+    if (doc) {
+      const media = item.media as Api.MessageMediaDocument;
+      const documentId = media.document instanceof Api.Document ? media.document.id.toString() : "";
+      existingDocuments.add(item.id + ":" + documentId);
+    }
+  }
+
   await client.invoke(new Api.messages.GetBotCallbackAnswer({
     peer: entity as never, msgId: selection.messageId, data: Buffer.from(selection.data, "base64url"),
   }));
+
   const deadline = Date.now() + FILE_WAIT_MS;
   while (Date.now() < deadline) {
     const items = await client.getMessages(entity as Parameters<typeof client.getMessages>[0], { limit: 50 });
@@ -180,9 +211,12 @@ export async function selectTelegramBotResult(token: string): Promise<MediaSourc
       .sort((a, b) => b.id - a.id);
     for (const message of candidates) {
       const doc = extractDocument(message);
-      if (doc) return sourceFor(selection.bot, doc);
+      if (!doc) continue;
+      const media = message.media as Api.MessageMediaDocument;
+      const documentId = media.document instanceof Api.Document ? media.document.id.toString() : "";
+      if (!existingDocuments.has(message.id + ":" + documentId)) return sourceFor(selection.bot, doc);
     }
     await delay(POLL_MS);
   }
-  throw new Error("The bot did not send a video file after the result was selected. Try another result.");
+  throw new Error("The bot did not send a new video file after the result was selected. Try another result or check whether the bot requires an extra confirmation.");
 }
