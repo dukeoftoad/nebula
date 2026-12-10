@@ -16,6 +16,7 @@ export function MovieDetail({ movie }: { movie: MovieDetail }) {
   const [sources, setSources] = useState<MediaSource[] | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [sourcesOpen, setSourcesOpen] = useState(false);
+  const [sourcesLoading, setSourcesLoading] = useState(false);
   const [selected, setSelected] = useState<MediaSource | null>(null);
   const [resumePos, setResumePos] = useState<number | null>(null);
   const resumeRead = useRef(false);
@@ -32,24 +33,38 @@ export function MovieDetail({ movie }: { movie: MovieDetail }) {
     return () => clearTimeout(t);
   }, [movie.id]);
 
-  // Lazy-load sources on first open
-  async function openSources() {
-    if (!sources) {
-      try {
-        const res = await fetch(
-          `/api/sources?movieId=${movie.id}&title=${encodeURIComponent(movie.title)}${
-            movie.year ? `&year=${movie.year}` : ""
-          }`
-        );
-        const data = (await res.json()) as { sources?: MediaSource[]; note?: string };
-        setSources(data.sources ?? []);
-        setNote(data.note ?? null);
-      } catch {
-        setNote("Could not load sources");
-        setSources([]);
+  // Lazy-load sources on first open; keep the picker visible while loading
+  async function loadSources() {
+    setSourcesLoading(true);
+    setNote(null);
+    try {
+      const res = await fetch(
+        `/api/sources?movieId=${movie.id}&title=${encodeURIComponent(movie.title)}${
+          movie.year ? `&year=${movie.year}` : ""
+        }`,
+        { cache: "no-store" }
+      );
+      const data = (await res.json().catch(() => ({}))) as {
+        sources?: MediaSource[];
+        note?: string;
+        error?: string;
+      };
+      if (!res.ok) {
+        throw new Error(data.error ?? data.note ?? "Sources are temporarily unavailable.");
       }
+      setSources(Array.isArray(data.sources) ? data.sources : []);
+      setNote(data.note ?? null);
+    } catch (err) {
+      setSources([]);
+      setNote(err instanceof Error ? err.message : "Could not load sources. Please try again.");
+    } finally {
+      setSourcesLoading(false);
     }
+  }
+
+  async function openSources() {
     setSourcesOpen(true);
+    if (sources === null) await loadSources();
   }
 
   function play(s: MediaSource | null) {
@@ -193,11 +208,21 @@ export function MovieDetail({ movie }: { movie: MovieDetail }) {
                 </Focusable>
               ))}
               {sources && sources.length === 0 && (
-                <p className="rounded-lg bg-white/5 p-4 text-sm text-white/60">
-                  {note ?? "No sources found."}
-                </p>
+                <div className="rounded-lg bg-white/5 p-4 text-sm text-white/65">
+                  <p role={note ? "alert" : "status"}>{note ?? "No sources found."}</p>
+                  {note && (note.includes("temporarily") || note.includes("Could not")) && (
+                    <Focusable
+                      id="detail-sources-retry"
+                      onClick={() => void loadSources()}
+                      disabled={sourcesLoading}
+                      className="mt-3 rounded-md bg-white/10 px-4 py-2 text-xs font-bold hover:bg-white/20 disabled:opacity-50"
+                    >
+                      {sourcesLoading ? "Retrying…" : "Try again"}
+                    </Focusable>
+                  )}
+                </div>
               )}
-              {sources === null && <div className="spinner mx-auto my-6" />}
+              {sourcesLoading && <div className="spinner mx-auto my-6" role="status" aria-label="Loading sources" />}
             </div>
           </div>
         </div>
