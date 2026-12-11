@@ -9,6 +9,52 @@
     return String(base).replace(/\/$/, "");
   }
   var API = resolveApiBase();
+
+  /* ── LAN Cache (pendrive-backed proxy on the home network) ──
+   * Optional. When set and reachable, video bytes stream from the LAN cache
+   * (instant replays/seeks, survives internet drops); JSON APIs always go
+   * direct to the backend. Falls back transparently when unreachable. */
+  function resolveCacheBase() {
+    var saved = "";
+    try { saved = localStorage.getItem("nebula-tv-cache-base") || ""; } catch (e) {}
+    return String(saved || "").replace(/\/$/, "");
+  }
+  var CACHE = resolveCacheBase();
+  var cacheOk = false;
+  function streamBase() {
+    return (CACHE && cacheOk) ? CACHE : API;
+  }
+  function cacheStatus() {
+    if (!CACHE) return "Off — direct streaming";
+    return cacheOk ? "Connected — caching" : "Configured — not reachable (direct fallback)";
+  }
+  function pingCache(done) {
+    if (!CACHE) { cacheOk = false; if (done) done(false); return; }
+    var xhr = new XMLHttpRequest();
+    var settled = false;
+    function finish(ok) {
+      if (settled) return;
+      settled = true;
+      cacheOk = ok;
+      if (done) done(ok);
+    }
+    try {
+      xhr.open("GET", CACHE + "/healthz", true);
+      xhr.timeout = 3000;
+      xhr.onreadystatechange = function () {
+        if (xhr.readyState !== 4) return;
+        var ok = xhr.status >= 200 && xhr.status < 300;
+        if (ok) {
+          try { ok = JSON.parse(xhr.responseText).ok === true; } catch (e) { ok = false; }
+        }
+        finish(ok);
+      };
+      xhr.onerror = function () { finish(false); };
+      xhr.ontimeout = function () { finish(false); };
+      xhr.send(null);
+    } catch (e) { finish(false); }
+  }
+
   var root;
   var state = {
     view: "home",
@@ -371,6 +417,17 @@
       '<div class="chip-row">' +
       button("reset-server-url", "Reset to Default") +
       '<span class="detail-pill" style="margin-left:10px">' + esc(modeLabel) + '</span>' +
+      '</div></div>' +
+      '<div class="settings-card">' +
+      '<h3>LAN Cache (Pendrive)</h3>' +
+      '<p class="modal-caption">Optional. Address of a Nebula LAN cache running on your home network — a Raspberry Pi, PC or laptop with a pendrive (or the USB share of your Jio ONT router mounted on it). Films you watch get cached on the drive, so replays, seeks and rewinds load instantly over WiFi/LAN and keep playing if the internet drops. Leave empty to stream directly.</p>' +
+      '<form id="tv-cache-form" class="search-bar" style="margin:12px 0 14px">' +
+      '<input id="tv-cache-input" type="text" placeholder="http://192.168.1.9:8080" value="' + esc(CACHE) + '" autocomplete="off">' +
+      '<button class="tv-btn primary" type="submit">Save Cache</button>' +
+      '</form>' +
+      '<div class="chip-row">' +
+      button("clear-cache-url", "Disable LAN Cache") +
+      '<span class="detail-pill" style="margin-left:10px">' + esc(cacheStatus()) + '</span>' +
       '</div></div>' +
       '<div class="settings-card">' +
       '<h3>Local TV Data</h3>' +
@@ -805,7 +862,9 @@
     state.title = state.movie ? state.movie.title : (source.fileName || "Video");
     state.buffering = true;
     state.controlsVisible = true;
-    renderPlayer();
+    // Probe the LAN cache (if configured) before building the video src so
+    // playback picks the cache when it is up, or falls back to the server.
+    pingCache(function () { renderPlayer(); });
   }
 
   function renderPlayer() {
@@ -817,7 +876,7 @@
       if (parts.length) badge = '<span class="player-badge">' + esc(parts.join(" · ")) + '</span>';
     }
     root.innerHTML = '<section class="player-screen">' +
-      '<video id="tv-video" class="player-video" src="' + API + '/api/stream/' + encodeURIComponent(state.token) + '" preload="metadata" playsinline></video>' +
+      '<video id="tv-video" class="player-video" src="' + streamBase() + '/api/stream/' + encodeURIComponent(state.token) + '" preload="metadata" playsinline></video>' +
       '<div class="player-top" id="tv-player-top">' +
       '<div class="player-top-left"><div class="player-title">' + esc(state.title) + badge + '</div><div class="player-subtitle" id="tv-player-status">Preparing video…</div></div>' +
       '<div class="player-top-right"><div class="player-clock" id="tv-player-clock">' + esc(formatWallTime(new Date())) + '</div><div class="player-ends" id="tv-player-ends"></div></div>' +
@@ -1090,7 +1149,7 @@
       state.bufferedEnd = 0;
       state.error = "";
       updateTime();
-      var nextUrl = API + "/api/stream/" + encodeURIComponent(state.token) +
+      var nextUrl = streamBase() + "/api/stream/" + encodeURIComponent(state.token) +
         (state.seekOffset > 1 ? ("?hdrEnd=" + encodeURIComponent(String(state.mkvHeaderEnd)) + "&fromByte=" + encodeURIComponent(String(data.fromByte))) : "");
       try {
         currentVideo.pause();
@@ -1249,7 +1308,7 @@
     state.buffering = true;
     state.lastSave = 0;
     state.modal = "";
-    renderPlayer();
+    pingCache(function () { renderPlayer(); });
   }
 
   function pushNavState() {
@@ -1396,6 +1455,12 @@
       safeDel("nebula-tv-api-base");
       API = resolveApiBase();
       loadCatalog();
+    }
+    else if (action === "clear-cache-url") {
+      safeDel("nebula-tv-cache-base");
+      CACHE = "";
+      cacheOk = false;
+      renderSettings("LAN cache disabled — streaming directly from the server.");
     }
     else if (action === "clear-history-settings") {
       clearSearchHistory();
@@ -1550,6 +1615,27 @@
         } else {
           renderSettings("Please enter a valid http:// or https:// server URL.");
         }
+      } else if (event.target && event.target.id === "tv-cache-form") {
+        event.preventDefault();
+        var cacheInput = document.getElementById("tv-cache-input");
+        var cacheUrl = cacheInput ? cacheInput.value.trim().replace(/\/$/, "") : "";
+        if (cacheUrl && !/^https?:\/\//i.test(cacheUrl)) {
+          renderSettings("LAN cache URL must start with http:// or https:// — or leave it empty to disable.");
+          return;
+        }
+        try {
+          if (cacheUrl) localStorage.setItem("nebula-tv-cache-base", cacheUrl);
+          else localStorage.removeItem("nebula-tv-cache-base");
+        } catch (e) {}
+        CACHE = cacheUrl;
+        cacheOk = false;
+        pingCache(function (ok) {
+          renderSettings(!cacheUrl
+            ? "LAN cache disabled — streaming directly from the server."
+            : (ok
+              ? "LAN cache connected at " + cacheUrl + " — films you watch are now cached."
+              : "Saved, but nothing answered at " + cacheUrl + " yet. Playback falls back to the direct server until it is reachable."));
+        });
       }
     });
     window.addEventListener("popstate", function () {
@@ -1562,6 +1648,9 @@
         if (state.view !== "home" || state.modal) pushNavState();
       }
     });
+    /* Warm the LAN cache probe in the background so the first playback
+     * already knows whether to stream via the pendrive proxy. */
+    pingCache(null);
     if (clockTimer) clearInterval(clockTimer);
     clockTimer = setInterval(function () {
       var topClock = document.getElementById("tv-top-clock");

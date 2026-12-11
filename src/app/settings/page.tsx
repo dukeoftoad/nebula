@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { Focusable } from "@/components/tv/SpatialNav";
+import { getLanCacheUrl, setLanCacheUrl, probeLanCache } from "@/lib/lanCache";
 
 interface SettingsData {
   app: string;
@@ -49,6 +50,9 @@ export default function SettingsPage() {
   const [searchBotDraft, setSearchBotDraft] = useState("");
   const [savingSearchBot, setSavingSearchBot] = useState(false);
   const [searchBotNotice, setSearchBotNotice] = useState<Notice | null>(null);
+  const [lanCacheDraft, setLanCacheDraft] = useState("");
+  const [probingLanCache, setProbingLanCache] = useState(false);
+  const [lanCacheNotice, setLanCacheNotice] = useState<Notice | null>(null);
 
   const loadSettings = useCallback(async () => {
     try {
@@ -93,6 +97,36 @@ export default function SettingsPage() {
       cancelled = true;
     };
   }, []);
+
+  /* LAN cache preference lives on this device (localStorage). */
+  useEffect(() => {
+    // Deferred one tick: storage reads must not run during the sync render pass.
+    const timer = setTimeout(() => setLanCacheDraft(getLanCacheUrl()), 0);
+    return () => clearTimeout(timer);
+  }, []);
+
+  async function saveLanCache() {
+    const url = lanCacheDraft.trim().replace(/\/+$/, "");
+    if (url && !/^https?:\/\//i.test(url)) {
+      setLanCacheNotice({ kind: "error", text: "LAN cache URL must start with http:// or https:// — or leave it empty to disable." });
+      return;
+    }
+    setProbingLanCache(true);
+    setLanCacheNotice(null);
+    try {
+      setLanCacheUrl(url);
+      if (!url) {
+        setLanCacheNotice({ kind: "success", text: "LAN cache disabled — streaming directly from the server." });
+        return;
+      }
+      const ok = await probeLanCache(url, true);
+      setLanCacheNotice(ok
+        ? { kind: "success", text: `LAN cache connected at ${url} — films you watch are cached on the drive.` }
+        : { kind: "error", text: `Saved, but nothing answered at ${url} yet. Playback falls back to the direct server until it is reachable. Start the proxy with: ORIGIN=<your-nebula-url> node server.js` });
+    } finally {
+      setProbingLanCache(false);
+    }
+  }
 
   async function saveSearchBot() {
     setSavingSearchBot(true);
@@ -336,6 +370,40 @@ export default function SettingsPage() {
               <p role={searchBotNotice.kind === "error" ? "alert" : "status"}
                 className={"mt-3 rounded-lg p-3 text-xs " + (searchBotNotice.kind === "error" ? "bg-rose-400/10 text-rose-200" : "bg-emerald-400/10 text-emerald-200")}>
                 {searchBotNotice.text}
+              </p>
+            )}
+          </section>
+
+          <section className="rounded-xl border border-white/10 bg-[var(--nb-surface)] p-6">
+            <h2 className="mb-1 text-lg font-bold">LAN cache (pendrive on your network)</h2>
+            <p className="mb-4 text-xs leading-relaxed text-white/55">
+              Optional, per device. Address of a Nebula LAN cache proxy running on your home network —
+              a Raspberry Pi, PC or laptop with a pendrive attached, or the Jio ONT router&apos;s USB share
+              mounted on it. Films you watch are cached on the drive, so replays, seeks and rewinds load
+              over LAN instead of re-downloading from Telegram, and keep playing if the internet drops.
+              See docs/LAN-CACHE.md in the repo for the 5-minute setup. Leave empty to stream directly.
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <input
+                value={lanCacheDraft}
+                onChange={(e) => setLanCacheDraft(e.target.value)}
+                placeholder="http://192.168.1.9:8080"
+                aria-label="LAN cache proxy URL"
+                className="min-w-0 flex-1 rounded-lg border border-white/15 bg-[var(--nb-surface-2)] px-4 py-2.5 text-sm outline-none placeholder:text-white/25 focus:border-white/40"
+              />
+              <Focusable
+                id="lan-cache-save"
+                onClick={() => void saveLanCache()}
+                disabled={probingLanCache}
+                className="rounded-lg bg-[var(--nb-accent)] px-5 py-2.5 text-sm font-bold hover:brightness-110 disabled:opacity-50"
+              >
+                {probingLanCache ? "Checking…" : "Save cache"}
+              </Focusable>
+            </div>
+            {lanCacheNotice && (
+              <p role={lanCacheNotice.kind === "error" ? "alert" : "status"}
+                className={"mt-3 rounded-lg p-3 text-xs " + (lanCacheNotice.kind === "error" ? "bg-rose-400/10 text-rose-200" : "bg-emerald-400/10 text-emerald-200")}>
+                {lanCacheNotice.text}
               </p>
             )}
           </section>

@@ -17,6 +17,8 @@ const eslintConfig = defineConfig([
     // Plain Node CLI scripts (CommonJS) and webOS packaging assets:
     "scripts/**",
     "webos/**",
+    // Standalone zero-dependency LAN cache proxy (CommonJS CLI, not app code):
+    "lan-cache/**",
   ]),
 ]);
 

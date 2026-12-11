@@ -14,6 +14,7 @@ import { useRouter } from "next/navigation";
 import { Focusable } from "@/components/tv/SpatialNav";
 import { getResume, saveResume, clearResume } from "@/lib/resume";
 import { formatClock, humanBytes } from "@/lib/format";
+import { getLanCacheUrl, probeLanCache, resolveStreamSrc } from "@/lib/lanCache";
 import type { MediaSource } from "@/lib/types";
 
 const HIDE_AFTER_MS = 4500;
@@ -157,6 +158,8 @@ export function Player({
   const [audioTracks, setAudioTracks] = useState<AudioTrackOption[]>([]);
   const [retrySelection, setRetrySelection] = useState<MediaSource | null>(null);
   const [playbackAttempt, setPlaybackAttempt] = useState(0);
+  const [streamSrc, setStreamSrc] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(0);
   const [speed, setSpeed] = useState(1);
   const [gain, setGain] = useState<number>(() => {
     try {
@@ -226,6 +229,40 @@ export function Player({
   useEffect(() => {
     applyGain(gain);
   }, [gain, token, playbackAttempt, applyGain]);
+
+  /* Wall-clock ticker for the "ends at" ETA — state-driven so the render
+   * never calls Date.now() directly (keeps render pure). */
+  useEffect(() => {
+    const timer = setInterval(() => setNowMs(Date.now()), 1000);
+    const kick = setTimeout(() => setNowMs(Date.now()), 0);
+    return () => {
+      clearInterval(timer);
+      clearTimeout(kick);
+    };
+  }, []);
+
+  /* Resolve the stream URL through the LAN cache when this device has one
+   * configured and reachable; falls back to the direct server otherwise.
+   * Re-probes (forced) on playback retries so a cache that went down stops
+   * being used. */
+  useEffect(() => {
+    let cancelled = false;
+    const cacheUrl = getLanCacheUrl();
+    if (!cacheUrl) {
+      // Deferred one tick: no synchronous setState inside the effect.
+      const timer = setTimeout(() => setStreamSrc(`/api/stream/${encodeURIComponent(token)}`), 0);
+      return () => {
+        cancelled = true;
+        clearTimeout(timer);
+      };
+    }
+    void probeLanCache(cacheUrl, playbackAttempt > 0).then((ok) => {
+      if (!cancelled) setStreamSrc(resolveStreamSrc(token, cacheUrl, ok));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [token, playbackAttempt]);
 
   useEffect(() => {
     return () => {
@@ -538,7 +575,13 @@ export function Player({
     const tracks = video?.audioTracks;
     if (!tracks || index < 0 || index >= tracks.length) return;
 
-    for (let i = 0; i < tracks.length; i++) tracks[i].enabled = i === index;
+    // Copy into a plain array first: AudioTrackList objects are live platform
+    // collections the lint treats as immutable, and indexed writes on the
+    // collection itself are exactly what we want to avoid.
+    const list = Array.from(tracks);
+    list.forEach((track, i) => {
+      track.enabled = i === index;
+    });
     setAudioTracks(readAudioTracks(video));
     setAudioOpen(false);
     setControlsVisible(true);
@@ -608,14 +651,14 @@ export function Player({
   const pct = duration > 0 ? Math.min(100, (current / duration) * 100) : 0;
   const bufPct = duration > 0 ? Math.min(100, (bufferedEnd / duration) * 100) : 0;
   const remainingSec = duration > 0 && Number.isFinite(duration) ? Math.max(0, duration - current) : 0;
-  const endsAt = remainingSec > 0 ? formatWallTime(new Date(Date.now() + (remainingSec / speed) * 1000)) : null;
+  const endsAt = nowMs > 0 && remainingSec > 0 ? formatWallTime(new Date(nowMs + (remainingSec / speed) * 1000)) : null;
 
   return (
     <div className="player-root" onMouseMove={poke}>
       <video
         key={`${token}-${playbackAttempt}`}
         ref={videoRef}
-        src={`/api/stream/${token}`}
+        src={streamSrc ?? undefined}
         autoPlay
         playsInline
         preload="metadata"

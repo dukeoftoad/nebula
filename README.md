@@ -20,6 +20,7 @@ Telegram (channels + search bot) ──┘         │
 - **Telegram media discovery** — searches configured channels and can message a configured movie-search bot from your signed-in user account, interpret inline result buttons, request the selected file, and stream the returned document
 - **Player** — fullscreen, seek bar, ±10s, resume playback, source/quality hot-switching, buffering + codec-error states
 - **Demo Mode** — full product experience with built-in open movies and test streams, zero credentials required
+- **LAN cache** — optional pendrive-backed streaming cache on your home network (Raspberry Pi / PC / Jio ONT USB drive): instant replays, seeks and rewinds over LAN, less Telegram traffic, offline rewatch of cached films (`lan-cache/`, [docs/LAN-CACHE.md](docs/LAN-CACHE.md))
 - **Security** — optional PIN gate, HMAC-signed stream tokens, per-IP rate limiting
 
 ## Quick start
@@ -119,6 +120,7 @@ docs/                     # architecture, API, deployment, webOS, security, test
 - [API reference](docs/API.md) — every endpoint with examples
 - [Deployment guide](docs/DEPLOYMENT.md) — Docker, Vercel, home server, TLS
 - [LG webOS setup](docs/WEBOS.md) — browser vs native packaging, remote keys, codecs
+- [LAN cache setup](docs/LAN-CACHE.md) — pendrive-backed caching: Jio ONT USB, Raspberry Pi, Docker, Termux
 - [Security & limitations](docs/SECURITY.md)
 - [Testing report](docs/TESTING.md) — what is verified, partially tested, unverified
 
