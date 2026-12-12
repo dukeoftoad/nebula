@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { dataDir, isDatabaseConfigured, telegramRawChannels, telegramSearchBotEnv } from "@/lib/env";
 import { ensureSchema } from "@/lib/db";
+import { resolveUserConfig } from "@/lib/reqctx";
 interface StoredSettings { channels?: string[]; searchBot?: string | null; loaded?: boolean; }
 const g = globalThis as unknown as { __nbSettings?: StoredSettings };
 const cached: StoredSettings = (g.__nbSettings ??= {});
@@ -45,18 +46,23 @@ function mergeChannels(env: string[], stored: string[]): string[] {
 export function getChannels(): string[] { return mergeChannels(telegramRawChannels(), readStored().channels ?? []); }
 export async function getChannelsAsync(): Promise<string[]> {
   const env = telegramRawChannels();
+  const user = await resolveUserConfig();
+  const userChannels = user?.telegramChannels ?? [];
   if (isDatabaseConfigured()) {
     try {
       const sql = await ensureSchema();
       if (sql) {
         const rows = await sql<{ channel: string }[]>`SELECT channel FROM nebula_channels ORDER BY created_at ASC`;
-        return mergeChannels(env, rows.map((r) => r.channel));
+        return mergeChannels(env, mergeChannels(rows.map((r) => r.channel), userChannels));
       }
     } catch (err) { console.error("[nebula] DB getChannelsAsync failed, falling back:", err); }
   }
-  return mergeChannels(env, readStored().channels ?? []);
+  return mergeChannels(env, mergeChannels(readStored().channels ?? [], userChannels));
 }
 export async function getTelegramSearchBotAsync(): Promise<string | null> {
+  // Per-user bot (Settings → Your API keys) wins over the deployment env.
+  const user = await resolveUserConfig();
+  if (user?.telegramSearchBot) return user.telegramSearchBot;
   const envBot = telegramSearchBotEnv();
   if (envBot) return envBot;
   if (isDatabaseConfigured()) {

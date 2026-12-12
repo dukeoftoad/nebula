@@ -17,6 +17,7 @@ import {
   isSessionInvalidatedError,
   resetTelegramClient,
   telegramCache,
+  tgCachePrefix,
 } from "@/lib/telegram/client";
 import { getChannelsAsync } from "@/lib/settings";
 
@@ -40,7 +41,7 @@ interface VideoDoc {
 /** Resolve (and cache) a channel entity. Accepts @username, username, or numeric id. */
 export async function getEntity(channelRef: string): Promise<unknown> {
   const cache = telegramCache();
-  const key = channelRef.toLowerCase();
+  const key = `${await tgCachePrefix()}:${channelRef.toLowerCase()}`;
   const hit = cache.entities?.get(key);
   if (hit && hit.exp > Date.now()) return hit.entity;
 

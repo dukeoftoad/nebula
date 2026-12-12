@@ -1,12 +1,16 @@
 import { json, guard } from "@/lib/api";
 import {
   appName,
-  isDemoMode,
-  isTmdbConfigured,
-  isTelegramConfigured,
   isDatabaseConfigured,
   streamChunkBytes,
 } from "@/lib/env";
+import {
+  requestDemoMode,
+  requestTelegramConfigured,
+  requestTmdbKey,
+  resolveUserConfig,
+  withRequestConfig,
+} from "@/lib/reqctx";
 import { getChannelsAsync } from "@/lib/settings";
 import { ensureSchema, dbProvider } from "@/lib/db";
 import { getTelegramClient } from "@/lib/telegram/client";
@@ -20,15 +24,16 @@ interface ProbeResult {
 }
 
 async function probeTmdb(): Promise<ProbeResult> {
-  const key = process.env.TMDB_API_KEY?.trim();
-  if (!key) return { configured: false, ok: false, detail: "TMDB_API_KEY not set" };
+  const key = await requestTmdbKey();
+  if (!key) return { configured: false, ok: false, detail: "No TMDB key found — add one in Settings" };
   try {
     const res = await fetch(
       `https://api.themoviedb.org/3/configuration?api_key=${encodeURIComponent(key)}`,
       { signal: AbortSignal.timeout(5000), cache: "no-store" }
     );
     if (!res.ok) {
-      return { configured: true, ok: false, detail: `HTTP ${res.status}` };
+      const hint = res.status === 401 ? "API key rejected (HTTP 401)" : `HTTP ${res.status}`;
+      return { configured: true, ok: false, detail: hint };
     }
     return { configured: true, ok: true, detail: "API key valid" };
   } catch (err) {
@@ -41,11 +46,11 @@ async function probeTmdb(): Promise<ProbeResult> {
 }
 
 async function probeTelegram(): Promise<ProbeResult> {
-  if (!isTelegramConfigured()) {
+  if (!(await requestTelegramConfigured())) {
     return {
       configured: false,
       ok: false,
-      detail: "TELEGRAM_API_ID / API_HASH / SESSION not set",
+      detail: "No Telegram keys found — add them in Settings",
     };
   }
   try {
@@ -65,7 +70,7 @@ async function probeTelegram(): Promise<ProbeResult> {
 
 async function probeDatabase(): Promise<ProbeResult> {
   if (!isDatabaseConfigured()) {
-    return { configured: false, ok: false, detail: "DATABASE_URL not set" };
+    return { configured: false, ok: false, detail: "DATABASE_URL not set (optional)" };
   }
   try {
     const sql = await ensureSchema();
@@ -92,31 +97,42 @@ export async function GET(req: Request) {
   const url = new URL(req.url);
   const probe = url.searchParams.get("probe") === "1";
 
-  const channels = await getChannelsAsync();
-  const base = {
-    ok: true,
-    app: appName(),
-    mode: isDemoMode() ? "demo" : "tmdb",
-    tmdb: isTmdbConfigured(),
-    telegram: isTelegramConfigured(),
-    database: isDatabaseConfigured(),
-    databaseProvider: dbProvider(),
-    channels,
-    streamChunkBytes: streamChunkBytes(),
-  };
+  return withRequestConfig(req, async () => {
+    const user = await resolveUserConfig();
+    const channels = await getChannelsAsync();
+    const base = {
+      ok: true,
+      app: appName(),
+      mode: (await requestDemoMode()) ? "demo" : "tmdb",
+      tmdb: (await requestTmdbKey()) !== null,
+      telegram: await requestTelegramConfigured(),
+      database: isDatabaseConfigured(),
+      databaseProvider: dbProvider(),
+      channels,
+      streamChunkBytes: streamChunkBytes(),
+      // Echoes what this device sent (header or cookie): true when the
+      // visitor's own saved keys were received and are being used.
+      userKeys: {
+        tmdb: Boolean(user?.tmdbApiKey),
+        telegram: Boolean(
+          user?.telegramApiId && user?.telegramApiHash && user?.telegramSession
+        ),
+      },
+    };
 
-  if (!probe) {
-    return json(base);
-  }
+    if (!probe) {
+      return json(base);
+    }
 
-  const [tmdb, telegram, database] = await Promise.all([
-    probeTmdb(),
-    probeTelegram(),
-    probeDatabase(),
-  ]);
+    const [tmdb, telegram, database] = await Promise.all([
+      probeTmdb(),
+      probeTelegram(),
+      probeDatabase(),
+    ]);
 
-  return json({
-    ...base,
-    probes: { tmdb, telegram, database },
+    return json({
+      ...base,
+      probes: { tmdb, telegram, database },
+    });
   });
 }

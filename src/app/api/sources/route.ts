@@ -3,7 +3,7 @@
  */
 import { json, guard } from "@/lib/api";
 export { corsOptions as OPTIONS } from "@/lib/api";
-import { isDemoMode, isTelegramConfigured } from "@/lib/env";
+import { withRequestConfig, requestDemoMode, requestTelegramConfigured } from "@/lib/reqctx";
 import { getChannelsAsync, getTelegramSearchBotAsync } from "@/lib/settings";
 import { findMovieSources } from "@/lib/telegram/discovery";
 import { searchWithTelegramBot } from "@/lib/telegram/bot-search";
@@ -12,6 +12,7 @@ import {
   isSessionInvalidatedError,
   resetTelegramClient,
   telegramCache,
+  tgCachePrefix,
   withTelegramLock,
 } from "@/lib/telegram/client";
 import { DEMO_FILMS } from "@/lib/demo/catalog";
@@ -27,6 +28,7 @@ const SOURCES_TTL_MS = 5 * 60 * 1000;
 export async function GET(req: Request) {
   const blocked = guard(req);
   if (blocked) return blocked;
+  return withRequestConfig(req, async () => {
   const url = new URL(req.url);
   const movieId = Number(url.searchParams.get("movieId") ?? "");
   const title = (url.searchParams.get("title") ?? "").trim();
@@ -41,15 +43,15 @@ export async function GET(req: Request) {
     }));
     return json({ sources });
   }
-  if (isDemoMode()) {
-    return json({ sources: [], note: "Demo Mode: only the built-in open movies are streamable. Configure TMDB and Telegram to enable your own sources." });
+  if (await requestDemoMode()) {
+    return json({ sources: [], note: "Demo Mode: only the built-in open movies are streamable. Enter your own API keys in Settings \u2192 Your API keys (or configure TMDB/Telegram on the server) to enable your catalog and sources." });
   }
   if (!title) return json({ sources: [], note: "Missing movie title." });
-  if (!isTelegramConfigured()) {
-    return json({ sources: [], note: "Telegram is not configured. Set TELEGRAM_API_ID, TELEGRAM_API_HASH and TELEGRAM_SESSION." });
+  if (!(await requestTelegramConfigured())) {
+    return json({ sources: [], note: "Telegram is not configured. Enter your own Telegram keys in Settings \u2192 Your API keys, or set TELEGRAM_API_ID, TELEGRAM_API_HASH and TELEGRAM_SESSION on the server." });
   }
 
-  const cacheKey = `${movieId}:${title.toLowerCase()}:${year ?? ""}`;
+  const cacheKey = `${await tgCachePrefix()}:${movieId}:${title.toLowerCase()}:${year ?? ""}`;
   const cache = telegramCache();
   const cached = cache.sources?.get(cacheKey);
   if (cached && cached.exp > Date.now()) {
@@ -115,4 +117,5 @@ export async function GET(req: Request) {
   }
 
   return json({ sources: uniqueSources, note });
+  });
 }

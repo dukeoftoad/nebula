@@ -46,8 +46,11 @@ export function streamPartBytes(): number {
 }
 export function rateLimits(): { api: number; stream: number } {
   const api = Number(process.env.RATE_LIMIT_API ?? "120");
-  const stream = Number(process.env.RATE_LIMIT_STREAM ?? "240");
-  return { api: Number.isFinite(api) ? api : 120, stream: Number.isFinite(stream) ? stream : 240 };
+  // Streams are chunk-capped (~12MB), so a long movie issues hundreds of
+  // follow-up range requests plus prefetch bursts; 240/min could 429 a
+  // healthy TV mid-movie. Default raised accordingly.
+  const stream = Number(process.env.RATE_LIMIT_STREAM ?? "600");
+  return { api: Number.isFinite(api) ? api : 120, stream: Number.isFinite(stream) ? stream : 600 };
 }
 export function dataDir(): string { return process.env.DATA_DIR?.trim() || "./data"; }
 export function appPin(): string | null {

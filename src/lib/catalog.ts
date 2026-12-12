@@ -1,13 +1,16 @@
 /**
  * Catalog facade: routes catalog queries to TMDB or the demo fixtures.
+ * Uses the per-request configuration: a TMDB key saved by this user (Settings
+ * → "Your API keys") takes precedence over the deployment env, and demo mode
+ * is only forced when neither is present.
  */
 import type { MovieSummary, MovieDetail, HomeData } from "@/lib/types";
-import { isDemoMode } from "@/lib/env";
+import { requestDemoMode } from "@/lib/reqctx";
 import * as tmdb from "@/lib/tmdb/client";
 import * as demo from "@/lib/demo/catalog";
 
 export async function getHomeData(): Promise<HomeData> {
-  if (isDemoMode()) {
+  if (await requestDemoMode()) {
     return { ...demo.getDemoHomeData(), demo: true };
   }
   try {
@@ -20,7 +23,7 @@ export async function getHomeData(): Promise<HomeData> {
 }
 
 export async function getMovie(id: number): Promise<MovieDetail | null> {
-  if (isDemoMode() || id >= 900000) {
+  if ((await requestDemoMode()) || id >= 900000) {
     return demo.getDemoFilm(id);
   }
   try {
@@ -34,7 +37,7 @@ export async function searchMovies(
   query: string,
   page = 1
 ): Promise<{ items: MovieSummary[]; page: number; totalPages: number }> {
-  if (isDemoMode()) {
+  if (await requestDemoMode()) {
     const items = demo.demoSearch(query);
     return { items, page: 1, totalPages: 1 };
   }
@@ -49,7 +52,7 @@ export async function discoverByGenre(
   genreId: number,
   page = 1
 ): Promise<{ items: MovieSummary[]; page: number; totalPages: number }> {
-  if (isDemoMode()) {
+  if (await requestDemoMode()) {
     return { items: demo.demoByGenre(genreId), page: 1, totalPages: 1 };
   }
   try {

@@ -4,6 +4,7 @@
  */
 import type { MovieSummary, MovieDetail, HomeData, CatalogRow } from "@/lib/types";
 import { isTmdbConfigured, tmdbLanguage } from "@/lib/env";
+import { requestTmdbKey } from "@/lib/reqctx";
 
 const BASE = "https://api.themoviedb.org/3";
 
@@ -21,7 +22,8 @@ export function tmdbImage(path: string | null, size: "w300" | "w500" | "w780" | 
 }
 
 async function tmdbFetch<T>(path: string, params: Record<string, string | number> = {}): Promise<T> {
-  const key = process.env.TMDB_API_KEY?.trim();
+  // Per-user key first (Settings → "Your API keys"), deployment env second.
+  const key = (await requestTmdbKey()) ?? undefined;
   if (!key) throw new TmdbNotConfiguredError();
   const url = new URL(BASE + path);
   url.searchParams.set("api_key", key);

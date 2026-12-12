@@ -40,3 +40,6 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 lan-cache/cache/
+
+# ZCode Sites deploy stage (build artifact; start.sh contains APP_SECRET)
+.zcode-site/

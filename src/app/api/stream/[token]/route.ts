@@ -10,6 +10,10 @@
  *  - Client disconnects abort the upstream MTProto download (request.signal).
  *  - Telegram offsets are 4096-aligned; the served range is adjusted so it
  *    always covers the requested bytes.
+ *  - CONTINUITY: every Telegram byte flows through the resumable pump
+ *    (src/lib/stream/pump.ts) — stalls, transport errors and premature EOF
+ *    trigger automatic resume from the last delivered byte, so a multi-hour
+ *    movie never dead-ends mid-response.
  *
  * Vercel: maxDuration 300s = the Hobby plan maximum (verified Dec 2026
  * against https://vercel.com/docs/plans/hobby). Note: anonymous/temporary
@@ -24,6 +28,12 @@ export { corsOptions as OPTIONS } from "@/lib/api";
 import { verifyToken } from "@/lib/stream/tokens";
 import { planRange, alignDown4096 } from "@/lib/stream/range";
 import { iteratorToStream } from "@/lib/stream/pipe";
+import {
+  anySignal,
+  resumableBytes,
+  type ByteIterator,
+  type PumpRetryInfo,
+} from "@/lib/stream/pump";
 import { findMkvClusterInChunk, findMkvHeaderEnd, patchSegmentSizeUnknown } from "@/lib/stream/mkv";
 import { resolveSource, SourceUnavailableError } from "@/lib/telegram/resolve";
 import {
@@ -32,8 +42,10 @@ import {
   isSessionInvalidatedError,
   resetTelegramClient,
   telegramCache,
+  tgCachePrefix,
 } from "@/lib/telegram/client";
 import { streamChunkBytes, streamPartBytes } from "@/lib/env";
+import { withRequestConfig } from "@/lib/reqctx";
 import bigInt from "big-integer";
 
 export const runtime = "nodejs";
@@ -58,6 +70,15 @@ export async function GET(
   if (blocked) return blocked;
 
   const { token } = await params;
+  // User keys can arrive via the nb_ucfg cookie (video element requests carry
+  // cookies but cannot carry custom headers) or the x-nebula-config header.
+  return withRequestConfig(req, async () => serve(req, token));
+}
+
+async function serve(
+  req: NextRequest,
+  token: string
+): Promise<Response> {
   const payload = verifyToken(token);
   if (!payload) {
     return json({ error: "Invalid or expired stream token" }, { status: 403 });
@@ -126,7 +147,7 @@ export async function GET(
   /* ---------------- TELEGRAM (MTProto) ---------------- */
   const url = new URL(req.url);
   const tgCache = telegramCache();
-  const mkvKey = `${payload.ch ?? ""}:${payload.msg ?? ""}`;
+  const mkvKey = `${await tgCachePrefix()}:${payload.ch ?? ""}:${payload.msg ?? ""}`;
 
   // 1) MKV Cluster-seek probe: returns { hdrEnd, fromByte, actualTime } for ?probe=1&t=...&dur=...
   if (url.searchParams.get("probe") === "1") {
@@ -226,73 +247,108 @@ export async function GET(
     return new Response(null, { status: planned.status, headers });
   }
 
+  const retryLog = (info: PumpRetryInfo): void =>
+    console.warn(
+      `[nebula] stream resume #${info.attempt} at byte ${info.offset} (${info.reason})` +
+        (info.error instanceof Error ? `: ${info.error.message}` : "")
+    );
+
+  /** Opens a Telegram byte window at an aligned offset; resets dead sessions. */
+  const openTgWindow = async (
+    offset: number,
+    childSignal: AbortSignal,
+    limit: number
+  ): Promise<ByteIterator> => {
+    try {
+      // A fresh handle per (re)open: getTelegramClient() transparently
+      // reconnects a transport that died mid-movie.
+      const client = await getTelegramClient();
+      return client.iterDownload(source.message!, {
+        offset: bigInt(offset),
+        limit: Math.max(0, limit),
+        requestSize: streamPartBytes(),
+        signal: anySignal([req.signal, childSignal]),
+      }) as unknown as ByteIterator;
+    } catch (err) {
+      if (isSessionInvalidatedError(err)) await resetTelegramClient();
+      throw err;
+    }
+  };
+
   if (isSpliced) {
     try {
-      const client = await getTelegramClient();
-      const vStart = planned.start;
+      await getTelegramClient(); // fail fast before 206 headers go out
       const vEnd = planned.end;
+      let vPos = planned.start; // virtual offset of the next byte to emit
+      let bodyPump: ReturnType<typeof resumableBytes> | null = null;
 
       const stream = new ReadableStream<Uint8Array>({
-        async start(controller) {
+        async pull(controller) {
           try {
-            // Part A: MKV Header [vStart .. min(vEnd, hdrEndParam - 1)]
-            if (vStart < hdrEndParam) {
-              const hdrEndByte = Math.min(vEnd, hdrEndParam - 1);
-              const cachedHdr = tgCache.mkvHeaders?.get(mkvKey);
-              if (cachedHdr && cachedHdr.exp > Date.now() && cachedHdr.hdrEnd === hdrEndParam) {
-                controller.enqueue(cachedHdr.buf.subarray(vStart, hdrEndByte + 1));
+            if (req.signal.aborted) {
+              controller.close();
+              return;
+            }
+
+            // Part A: virtual header bytes [vPos .. min(vEnd, hdrEnd-1)].
+            if (vPos < hdrEndParam) {
+              const sliceEnd = Math.min(vEnd, hdrEndParam - 1);
+              const need = sliceEnd - vPos + 1;
+              const cached = tgCache.mkvHeaders?.get(mkvKey);
+              let out: Uint8Array;
+              if (cached && cached.exp > Date.now() && cached.hdrEnd === hdrEndParam) {
+                // Cached header is already SegmentSize-patched.
+                out = cached.buf.subarray(vPos, vPos + need);
               } else {
-                const hdrAligned = alignDown4096(vStart);
-                const hdrSkip = vStart - hdrAligned;
-                const hdrNeed = hdrEndByte - vStart + 1;
-                const hdrChunks: Buffer[] = [];
-                for await (const c of client.iterDownload(source.message!, {
-                  offset: bigInt(hdrAligned),
-                  limit: hdrNeed + hdrSkip,
-                  requestSize: streamPartBytes(),
+                const parts: Uint8Array[] = [];
+                for await (const c of resumableBytes({
+                  start: vPos,
+                  length: need,
+                  alignment: 4096,
                   signal: req.signal,
+                  isFatal: isSessionInvalidatedError,
+                  open: (offset, childSignal) => openTgWindow(offset, childSignal, hdrEndParam - offset),
+                  onRetry: retryLog,
                 })) {
-                  hdrChunks.push(Buffer.from(c));
+                  parts.push(c);
                 }
-                let hdrSlice: Uint8Array = Buffer.concat(hdrChunks).subarray(hdrSkip, hdrSkip + hdrNeed);
-                if (vStart === 0) hdrSlice = patchSegmentSizeUnknown(hdrSlice);
-                controller.enqueue(hdrSlice);
+                out = Buffer.concat(parts);
+                if (vPos === 0) out = patchSegmentSizeUnknown(out);
               }
+              controller.enqueue(out);
+              vPos += need;
+              if (vPos > vEnd) controller.close();
+              return;
             }
 
-            // Part B: Cluster Body [max(vStart, hdrEndParam) .. vEnd] -> [fromByteParam + ... ]
-            if (vEnd >= hdrEndParam) {
-              const bodyVStart = Math.max(vStart, hdrEndParam);
-              const realStart = fromByteParam + (bodyVStart - hdrEndParam);
-              const bodyNeed = vEnd - bodyVStart + 1;
-              const realAligned = alignDown4096(realStart);
-              let toSkip = realStart - realAligned;
-              let served = 0;
-
-              for await (const c of client.iterDownload(source.message!, {
-                offset: bigInt(realAligned),
-                limit: bodyNeed + toSkip,
-                requestSize: streamPartBytes(),
+            // Part B: body bytes mapped from fromByteParam onward.
+            if (!bodyPump) {
+              const realStart = fromByteParam + (vPos - hdrEndParam);
+              bodyPump = resumableBytes({
+                start: realStart,
+                length: vEnd - vPos + 1,
+                alignment: 4096,
                 signal: req.signal,
-              })) {
-                if (req.signal.aborted || served >= bodyNeed) break;
-                let chunk: Uint8Array = c as Buffer;
-                if (toSkip > 0) {
-                  if (chunk.length <= toSkip) { toSkip -= chunk.length; continue; }
-                  chunk = chunk.subarray(toSkip);
-                  toSkip = 0;
-                }
-                const rem = bodyNeed - served;
-                if (chunk.length > rem) chunk = chunk.subarray(0, rem);
-                controller.enqueue(chunk);
-                served += chunk.length;
-              }
+                isFatal: isSessionInvalidatedError,
+                open: (offset, childSignal) => openTgWindow(offset, childSignal, source.total - offset),
+                onRetry: retryLog,
+              });
             }
-            controller.close();
+            const res = await bodyPump.next();
+            if (res.done) {
+              controller.close();
+              return;
+            }
+            controller.enqueue(res.value);
+            vPos += res.value.length;
+            if (vPos > vEnd) controller.close();
           } catch (err) {
             if (isSessionInvalidatedError(err)) await resetTelegramClient();
             controller.error(err);
           }
+        },
+        async cancel() {
+          if (bodyPump) await bodyPump.return(undefined).catch(() => undefined);
         },
       });
 
@@ -304,22 +360,21 @@ export async function GET(
   }
 
   // 3) Standard contiguous Telegram stream
-  const alignedStart = planned.status === 206 ? alignDown4096(planned.start) : planned.start;
-  const skipBytes = planned.start - alignedStart;
-  const downloadLimit = planned.contentLength + skipBytes;
+  const windowEnd = planned.start + planned.contentLength; // exclusive
 
   try {
-    const client = await getTelegramClient();
-    const iter = client.iterDownload(source.message!, {
-      offset: bigInt(alignedStart),
-      limit: downloadLimit,
-      requestSize: streamPartBytes(),
+    const pump = resumableBytes({
+      start: planned.start,
+      length: planned.contentLength,
+      alignment: 4096,
       signal: req.signal,
+      isFatal: isSessionInvalidatedError,
+      open: (offset, childSignal) => openTgWindow(offset, childSignal, windowEnd - offset),
+      onRetry: retryLog,
     });
 
-    const stream = iteratorToStream(iter as unknown as AsyncIterator<Buffer>, {
+    const stream = iteratorToStream(pump, {
       capBytes: planned.contentLength,
-      skipBytes,
       signal: req.signal,
     });
 

@@ -17,7 +17,7 @@ const nextConfig: NextConfig = {
         headers: [
           { key: "Access-Control-Allow-Origin", value: "*" },
           { key: "Access-Control-Allow-Methods", value: "GET, POST, DELETE, OPTIONS" },
-          { key: "Access-Control-Allow-Headers", value: "Content-Type, Accept, Range" },
+          { key: "Access-Control-Allow-Headers", value: "Content-Type, Accept, Range, x-nebula-config" },
           { key: "Access-Control-Expose-Headers", value: "Content-Range, Content-Length, Accept-Ranges" },
         ],
       },

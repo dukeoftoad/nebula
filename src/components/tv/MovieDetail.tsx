@@ -8,6 +8,7 @@ import { useRouter } from "next/navigation";
 import { Focusable } from "@/components/tv/SpatialNav";
 import { PosterRow } from "@/components/tv/Row";
 import { getResume } from "@/lib/resume";
+import { apiFetch } from "@/lib/userConfigClient";
 import { formatRuntime, humanBytes, formatClock } from "@/lib/format";
 import type { MovieDetail, MediaSource } from "@/lib/types";
 
@@ -54,7 +55,7 @@ export function MovieDetail({ movie }: { movie: MovieDetail }) {
     setSourcesLoading(true);
     setNote(null);
     try {
-      const res = await fetch(
+      const res = await apiFetch(
         `/api/sources?movieId=${movie.id}&title=${encodeURIComponent(movie.title)}${
           movie.year ? `&year=${movie.year}` : ""
         }`,
@@ -90,7 +91,7 @@ export function MovieDetail({ movie }: { movie: MovieDetail }) {
     if (s.kind === "bot-result") {
       setSelecting(true);
       try {
-        const res = await fetch("/api/telegram/select", {
+        const res = await apiFetch("/api/telegram/select", {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ token: s.token }),

@@ -1,18 +1,23 @@
 import { NextRequest } from "next/server";
 import { json, guard } from "@/lib/api";
 import { addChannelAsync, removeChannelAsync, getChannelsAsync, isWritable, getTelegramSearchBotAsync, setTelegramSearchBotAsync } from "@/lib/settings";
-import { isDemoMode, isTelegramConfigured, isTmdbConfigured, isDatabaseConfigured, appName, telegramRawChannels, telegramSearchBotEnv } from "@/lib/env";
+import { isDatabaseConfigured, appName, telegramRawChannels, telegramSearchBotEnv } from "@/lib/env";
 import { dbProvider } from "@/lib/db";
+import { requestDemoMode, requestTelegramConfigured, requestTmdbKey, resolveUserConfig, withRequestConfig } from "@/lib/reqctx";
 export const dynamic = "force-dynamic";
 export async function GET(req: NextRequest) {
   const blocked = guard(req); if (blocked) return blocked;
+  return withRequestConfig(req, async () => {
+  const user = await resolveUserConfig();
   const storage = isDatabaseConfigured() ? dbProvider() ?? "postgres" : isWritable() ? "file" : "readonly";
   return json({
-    app: appName(), mode: isDemoMode() ? "demo" : "tmdb", tmdbConfigured: isTmdbConfigured(),
-    telegramConfigured: isTelegramConfigured(), databaseConfigured: isDatabaseConfigured(), storage,
+    app: appName(), mode: (await requestDemoMode()) ? "demo" : "tmdb", tmdbConfigured: (await requestTmdbKey()) !== null,
+    telegramConfigured: await requestTelegramConfigured(), databaseConfigured: isDatabaseConfigured(), storage,
     channels: await getChannelsAsync(), environmentChannels: telegramRawChannels(),
     searchBot: await getTelegramSearchBotAsync(), environmentSearchBot: telegramSearchBotEnv(),
     canPersist: isWritable(),
+    userKeys: { tmdb: Boolean(user?.tmdbApiKey), telegram: Boolean(user?.telegramApiId && user?.telegramApiHash && user?.telegramSession), channels: user?.telegramChannels?.length ?? 0 },
+  });
   });
 }
 export async function POST(req: NextRequest) {

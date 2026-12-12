@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { CardGrid } from "@/components/tv/Row";
 import { useNav } from "@/components/tv/SpatialNav";
 import type { MovieSummary } from "@/lib/types";
+import { apiFetch } from "@/lib/userConfigClient";
 
 /** Search with automatic input focus for touch and TV keyboard users. */
 export function SearchClient({ genres }: { genres: { id: number; name: string }[] }) {
@@ -32,7 +33,7 @@ export function SearchClient({ genres }: { genres: { id: number; name: string }[
       setBusy(true);
       setSearchError(null);
       try {
-        const res = await fetch("/api/search?q=" + encodeURIComponent(q), { signal: controller.signal });
+        const res = await apiFetch("/api/search?q=" + encodeURIComponent(q), { signal: controller.signal });
         if (!res.ok) throw new Error("Search request failed (HTTP " + res.status + ").");
         const data = (await res.json()) as { items?: MovieSummary[] };
         if (!controller.signal.aborted) setResults(data.items ?? []);

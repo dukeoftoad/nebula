@@ -1,5 +1,6 @@
 import { json, guard } from "@/lib/api";
 import { getMovie } from "@/lib/catalog";
+import { withRequestConfig } from "@/lib/reqctx";
 
 export const dynamic = "force-dynamic";
 
@@ -16,7 +17,7 @@ export async function GET(
     return json({ error: "Invalid movie id" }, { status: 400 });
   }
 
-  const movie = await getMovie(movieId);
+  const movie = await withRequestConfig(req, async () => getMovie(movieId));
   if (!movie) return json({ error: "Movie not found" }, { status: 404 });
   return json(movie);
 }

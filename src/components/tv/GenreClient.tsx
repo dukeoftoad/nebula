@@ -5,6 +5,7 @@ import { useState } from "react";
 import { CardGrid, LoadMoreButton } from "@/components/tv/Row";
 import { Focusable } from "@/components/tv/SpatialNav";
 import type { MovieSummary } from "@/lib/types";
+import { apiFetch } from "@/lib/userConfigClient";
 
 export function GenreClient({
   genreId,
@@ -29,7 +30,7 @@ export function GenreClient({
     setError(null);
     try {
       const next = page + 1;
-      const res = await fetch("/api/catalog/genre/" + genreId + "?page=" + next);
+      const res = await apiFetch("/api/catalog/genre/" + genreId + "?page=" + next);
       const data = (await res.json().catch(() => ({}))) as {
         items?: MovieSummary[];
         totalPages?: number;

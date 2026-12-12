@@ -1,8 +1,16 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 import { Focusable } from "@/components/tv/SpatialNav";
 import { getLanCacheUrl, setLanCacheUrl, probeLanCache } from "@/lib/lanCache";
+import {
+  apiFetch,
+  clearUserConfig,
+  loadUserConfig,
+  saveUserConfig,
+  type UserConfig,
+} from "@/lib/userConfigClient";
 
 interface SettingsData {
   app: string;
@@ -16,6 +24,37 @@ interface SettingsData {
   canPersist: boolean;
   searchBot?: string | null;
   environmentSearchBot?: string | null;
+  userKeys?: { tmdb: boolean; telegram: boolean; channels: number };
+}
+
+interface KeyDraft {
+  tmdbApiKey: string;
+  telegramApiId: string;
+  telegramApiHash: string;
+  telegramSession: string;
+  telegramChannels: string;
+  telegramSearchBot: string;
+}
+
+const EMPTY_DRAFT: KeyDraft = {
+  tmdbApiKey: "",
+  telegramApiId: "",
+  telegramApiHash: "",
+  telegramSession: "",
+  telegramChannels: "",
+  telegramSearchBot: "",
+};
+
+function draftFromConfig(cfg: UserConfig | null): KeyDraft {
+  if (!cfg) return { ...EMPTY_DRAFT };
+  return {
+    tmdbApiKey: cfg.tmdbApiKey ?? "",
+    telegramApiId: cfg.telegramApiId ? String(cfg.telegramApiId) : "",
+    telegramApiHash: cfg.telegramApiHash ?? "",
+    telegramSession: cfg.telegramSession ?? "",
+    telegramChannels: (cfg.telegramChannels ?? []).join(", "),
+    telegramSearchBot: cfg.telegramSearchBot ?? "",
+  };
 }
 
 interface ProbeResult {
@@ -38,6 +77,7 @@ interface Notice {
 }
 
 export default function SettingsPage() {
+  const router = useRouter();
   const [data, setData] = useState<SettingsData | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -53,10 +93,14 @@ export default function SettingsPage() {
   const [lanCacheDraft, setLanCacheDraft] = useState("");
   const [probingLanCache, setProbingLanCache] = useState(false);
   const [lanCacheNotice, setLanCacheNotice] = useState<Notice | null>(null);
+  const [keyDraft, setKeyDraft] = useState<KeyDraft>({ ...EMPTY_DRAFT });
+  const [keyLoaded, setKeyLoaded] = useState(false);
+  const [savingKeys, setSavingKeys] = useState(false);
+  const [keyNotice, setKeyNotice] = useState<Notice | null>(null);
 
   const loadSettings = useCallback(async () => {
     try {
-      const res = await fetch("/api/settings", { cache: "no-store" });
+      const res = await apiFetch("/api/settings", { cache: "no-store" });
       const body = (await res.json().catch(() => ({}))) as SettingsData & { error?: string };
       if (!res.ok) {
         throw new Error(body.error ?? "Could not load settings (HTTP " + res.status + ").");
@@ -72,30 +116,16 @@ export default function SettingsPage() {
   }, []);
 
   useEffect(() => {
-    let cancelled = false;
-    fetch("/api/settings", { cache: "no-store" })
-      .then(async (res) => {
-        const body = (await res.json().catch(() => ({}))) as SettingsData & { error?: string };
-        if (!res.ok) {
-          throw new Error(body.error ?? "Could not load settings (HTTP " + res.status + ").");
-        }
-        return body;
-      })
-      .then((body) => {
-        if (!cancelled) {
-          setData(body);
-          setSearchBotDraft(body.searchBot ? "@" + body.searchBot.replace(/^@/, "") : "");
-        }
-      })
-      .catch((err: unknown) => {
-        if (!cancelled) setLoadError(err instanceof Error ? err.message : "Could not load settings.");
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
+    void loadSettings();
+  }, [loadSettings]);
+
+  /* Per-user API keys live on this device (localStorage + cookie mirror). */
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setKeyDraft(draftFromConfig(loadUserConfig()));
+      setKeyLoaded(true);
+    }, 0);
+    return () => clearTimeout(timer);
   }, []);
 
   /* LAN cache preference lives on this device (localStorage). */
@@ -104,6 +134,49 @@ export default function SettingsPage() {
     const timer = setTimeout(() => setLanCacheDraft(getLanCacheUrl()), 0);
     return () => clearTimeout(timer);
   }, []);
+
+  async function saveKeys() {
+    setSavingKeys(true);
+    setKeyNotice(null);
+    try {
+      const apiId = keyDraft.telegramApiId.trim();
+      if (apiId && !/^\d+$/.test(apiId)) {
+        throw new Error("Telegram API ID must be a number (get it at my.telegram.org \u2192 API development tools).");
+      }
+      const channels = keyDraft.telegramChannels
+        .split(",")
+        .map((c) => c.trim().replace(/^@/, ""))
+        .filter(Boolean);
+      const bot = keyDraft.telegramSearchBot.trim().replace(/^@/, "");
+      if (bot && !/^[a-zA-Z][a-zA-Z0-9_]{4,31}$/.test(bot)) {
+        throw new Error("Search bot must be a Telegram bot username (5\u201332 letters, digits or underscores).");
+      }
+      saveUserConfig({
+        tmdbApiKey: keyDraft.tmdbApiKey.trim() || undefined,
+        telegramApiId: apiId ? Number(apiId) : undefined,
+        telegramApiHash: keyDraft.telegramApiHash.trim() || undefined,
+        telegramSession: keyDraft.telegramSession.trim() || undefined,
+        telegramChannels: channels.length ? channels : undefined,
+        telegramSearchBot: bot || null,
+      });
+      setKeyNotice({ kind: "success", text: "Your keys are saved on this device. The catalog and Telegram streaming now use them — press Test API Keys & Connections to verify." });
+      // Refresh server-rendered data so the mode flips without a manual reload.
+      router.refresh();
+      void loadSettings();
+    } catch (err) {
+      setKeyNotice({ kind: "error", text: err instanceof Error ? err.message : "Could not save your keys." });
+    } finally {
+      setSavingKeys(false);
+    }
+  }
+
+  function clearKeys() {
+    clearUserConfig();
+    setKeyDraft({ ...EMPTY_DRAFT });
+    setKeyNotice({ kind: "success", text: "Your keys were removed from this device. The app falls back to the built-in demo catalog." });
+    router.refresh();
+    void loadSettings();
+  }
 
   async function saveLanCache() {
     const url = lanCacheDraft.trim().replace(/\/+$/, "");
@@ -132,7 +205,7 @@ export default function SettingsPage() {
     setSavingSearchBot(true);
     setSearchBotNotice(null);
     try {
-      const res = await fetch("/api/settings", {
+      const res = await apiFetch("/api/settings", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ action: "set-search-bot", bot: searchBotDraft.trim() }),
@@ -152,7 +225,7 @@ export default function SettingsPage() {
     setProbing(true);
     setProbeError(null);
     try {
-      const res = await fetch("/api/health?probe=1", { cache: "no-store" });
+      const res = await apiFetch("/api/health?probe=1", { cache: "no-store" });
       const body = (await res.json().catch(() => ({}))) as ProbeResponse & { error?: string };
       if (!res.ok) {
         throw new Error(body.error ?? "Connection test failed (HTTP " + res.status + ").");
@@ -170,7 +243,7 @@ export default function SettingsPage() {
     setNotice(null);
     setWorkingChannel(action + ":" + channel);
     try {
-      const res = await fetch("/api/settings", {
+      const res = await apiFetch("/api/settings", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ action, channel }),
@@ -328,6 +401,125 @@ export default function SettingsPage() {
                 ))}
               </div>
             )}
+          </section>
+
+          <section className="rounded-xl border border-white/10 bg-[var(--nb-surface)] p-6">
+            <h2 className="mb-1 text-lg font-bold">Your API keys — stored on this device only</h2>
+            <p className="mb-4 text-xs leading-relaxed text-white/55">
+              Enter your own keys to replace the built-in demo catalog with the real TMDB catalog and
+              stream from your own Telegram channels. They are saved per user, on this device
+              (browser storage), and sent only to this site&apos;s server — never to anyone else, and never
+              written to the server disk.
+            </p>
+            <div className={keyLoaded ? "space-y-3" : "space-y-3 opacity-60"} aria-busy={!keyLoaded}>
+              <label className="block">
+                <span className="mb-1 block text-xs font-semibold text-white/60">TMDB API key</span>
+                <input
+                  value={keyDraft.tmdbApiKey}
+                  onChange={(e) => setKeyDraft((d) => ({ ...d, tmdbApiKey: e.target.value }))}
+                  placeholder="themoviedb.org → Settings → API (free)"
+                  aria-label="TMDB API key"
+                  autoComplete="off"
+                  className="w-full rounded-lg border border-white/15 bg-[var(--nb-surface-2)] px-4 py-2.5 text-sm outline-none placeholder:text-white/25 focus:border-white/40"
+                />
+              </label>
+              <div className="grid gap-3 md:grid-cols-2">
+                <label className="block">
+                  <span className="mb-1 block text-xs font-semibold text-white/60">Telegram API ID</span>
+                  <input
+                    value={keyDraft.telegramApiId}
+                    onChange={(e) => setKeyDraft((d) => ({ ...d, telegramApiId: e.target.value }))}
+                    placeholder="my.telegram.org (digits)"
+                    aria-label="Telegram API ID"
+                    inputMode="numeric"
+                    autoComplete="off"
+                    className="w-full rounded-lg border border-white/15 bg-[var(--nb-surface-2)] px-4 py-2.5 text-sm outline-none placeholder:text-white/25 focus:border-white/40"
+                  />
+                </label>
+                <label className="block">
+                  <span className="mb-1 block text-xs font-semibold text-white/60">Telegram API hash</span>
+                  <input
+                    value={keyDraft.telegramApiHash}
+                    onChange={(e) => setKeyDraft((d) => ({ ...d, telegramApiHash: e.target.value }))}
+                    placeholder="32-character hash"
+                    aria-label="Telegram API hash"
+                    autoComplete="off"
+                    className="w-full rounded-lg border border-white/15 bg-[var(--nb-surface-2)] px-4 py-2.5 text-sm outline-none placeholder:text-white/25 focus:border-white/40"
+                  />
+                </label>
+              </div>
+              <label className="block">
+                <span className="mb-1 block text-xs font-semibold text-white/60">Telegram session string</span>
+                <input
+                  value={keyDraft.telegramSession}
+                  onChange={(e) => setKeyDraft((d) => ({ ...d, telegramSession: e.target.value }))}
+                  placeholder="1<AccountId>:... generated with `npm run session` on a PC"
+                  aria-label="Telegram session string"
+                  autoComplete="off"
+                  spellCheck={false}
+                  className="w-full rounded-lg border border-white/15 bg-[var(--nb-surface-2)] px-4 py-2.5 text-sm outline-none placeholder:text-white/25 focus:border-white/40"
+                />
+                <span className="mt-1 block text-[11px] text-white/40">
+                  Grants access to your Telegram account — keep it private. If invalidated, generate a fresh one and update it here.
+                </span>
+              </label>
+              <div className="grid gap-3 md:grid-cols-2">
+                <label className="block">
+                  <span className="mb-1 block text-xs font-semibold text-white/60">Your Telegram channels</span>
+                  <input
+                    value={keyDraft.telegramChannels}
+                    onChange={(e) => setKeyDraft((d) => ({ ...d, telegramChannels: e.target.value }))}
+                    placeholder="channel1, channel2, -1001234…"
+                    aria-label="Your Telegram channels"
+                    autoComplete="off"
+                    className="w-full rounded-lg border border-white/15 bg-[var(--nb-surface-2)] px-4 py-2.5 text-sm outline-none placeholder:text-white/25 focus:border-white/40"
+                  />
+                </label>
+                <label className="block">
+                  <span className="mb-1 block text-xs font-semibold text-white/60">Your Telegram search bot</span>
+                  <input
+                    value={keyDraft.telegramSearchBot}
+                    onChange={(e) => setKeyDraft((d) => ({ ...d, telegramSearchBot: e.target.value }))}
+                    placeholder="@YourMovieSearchBot (optional)"
+                    aria-label="Your Telegram search bot"
+                    autoComplete="off"
+                    className="w-full rounded-lg border border-white/15 bg-[var(--nb-surface-2)] px-4 py-2.5 text-sm outline-none placeholder:text-white/25 focus:border-white/40"
+                  />
+                </label>
+              </div>
+              <div className="flex flex-wrap items-center gap-3 pt-1">
+                <Focusable
+                  id="keys-save"
+                  onClick={() => void saveKeys()}
+                  disabled={savingKeys || !keyLoaded}
+                  className="rounded-lg bg-[var(--nb-accent)] px-5 py-2.5 text-sm font-bold hover:brightness-110 disabled:opacity-50"
+                >
+                  {savingKeys ? "Saving…" : "Save my keys"}
+                </Focusable>
+                <Focusable
+                  id="keys-clear"
+                  onClick={() => clearKeys()}
+                  disabled={savingKeys || !keyLoaded}
+                  className="rounded-lg bg-white/10 px-5 py-2.5 text-sm font-bold text-white/70 hover:bg-white/20 disabled:opacity-50"
+                >
+                  Remove keys
+                </Focusable>
+                {data?.userKeys && (
+                  <span className="text-xs text-white/45">
+                    Server received:{" "}
+                    {data.userKeys.tmdb ? "TMDB ✓" : "TMDB —"}
+                    {" \u00b7 "}
+                    {data.userKeys.telegram ? "Telegram ✓" : "Telegram —"}
+                  </span>
+                )}
+              </div>
+              {keyNotice && (
+                <p role={keyNotice.kind === "error" ? "alert" : "status"}
+                  className={"rounded-lg p-3 text-xs " + (keyNotice.kind === "error" ? "bg-rose-400/10 text-rose-200" : "bg-emerald-400/10 text-emerald-200")}>
+                  {keyNotice.text}
+                </p>
+              )}
+            </div>
           </section>
 
           <section className="rounded-xl border border-white/10 bg-[var(--nb-surface)] p-6">

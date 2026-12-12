@@ -15,11 +15,23 @@ import { Focusable } from "@/components/tv/SpatialNav";
 import { getResume, saveResume, clearResume } from "@/lib/resume";
 import { formatClock, humanBytes } from "@/lib/format";
 import { getLanCacheUrl, probeLanCache, resolveStreamSrc } from "@/lib/lanCache";
+import { apiFetch } from "@/lib/userConfigClient";
 import type { MediaSource } from "@/lib/types";
 
 const HIDE_AFTER_MS = 4500;
 const GAIN_STEPS = [0, 0.5, 1, 1.5, 2, 2.5, 3];
 const SPEED_STEPS = [0.75, 1, 1.25, 1.5, 2];
+/**
+ * Server responses stall-watchdog their upstream and auto-resume, but the
+ * browser itself can still sit on a dead connection for a long time before it
+ * fires an error. If we are "playing" with an empty buffer and zero progress
+ * for this long, force a stream reconnect (a fresh element + src, resumed at
+ * the current position) instead of buffering forever.
+ */
+const STALL_RECONNECT_MS = 12_000;
+const STALL_CHECK_MS = 2_000;
+/** Auto-reconnect budget for stalls / premature ends / network errors. */
+const MAX_AUTO_RETRIES = 4;
 
 type AudioTrackLike = {
   label?: string;
@@ -172,12 +184,72 @@ export function Player({
   const [osd, setOsd] = useState<string | null>(null);
   const retryPositionRef = useRef<number | null>(null);
   const autoRetriesRef = useRef(0);
+  const stallSinceRef = useRef<number | null>(null);
 
   const showOsd = useCallback((message: string) => {
     setOsd(message);
     if (osdTimer.current) clearTimeout(osdTimer.current);
     osdTimer.current = setTimeout(() => setOsd(null), 1300);
   }, []);
+
+  /** Force a full stream reconnect, resuming at the current position. */
+  const reconnectStream = useCallback(
+    (position: number, reason: string) => {
+      retryPositionRef.current = Math.max(0, position);
+      autoRetriesRef.current += 1;
+      setError(null);
+      setEnded(false);
+      setBuffering(true);
+      setPlaybackAttempt((attempt) => attempt + 1);
+      showOsd(reason);
+    },
+    [showOsd]
+  );
+
+  const markProgress = useCallback(() => {
+    stallSinceRef.current = null;
+  }, []);
+
+  /**
+   * Stall watchdog: a paused-on-buffer "playing" element with no buffered
+   * data ahead and no progress for STALL_RECONNECT_MS is treated as a dead
+   * connection (some TV browsers never surface a network error) and the
+   * stream is force-reconnected.
+   */
+  useEffect(() => {
+    const iv = setInterval(() => {
+      const v = videoRef.current;
+      if (!v || v.paused || v.ended || error || ended) {
+        stallSinceRef.current = null;
+        return;
+      }
+      let ahead = 0;
+      try {
+        ahead =
+          v.buffered.length > 0
+            ? v.buffered.end(v.buffered.length - 1) - v.currentTime
+            : 0;
+      } catch {
+        ahead = 0;
+      }
+      const stalled = v.readyState <= 2 && ahead < 0.2;
+      if (!stalled) {
+        stallSinceRef.current = null;
+        return;
+      }
+      if (stallSinceRef.current == null) {
+        stallSinceRef.current = Date.now();
+        return;
+      }
+      if (Date.now() - stallSinceRef.current >= STALL_RECONNECT_MS) {
+        stallSinceRef.current = null;
+        if (autoRetriesRef.current < MAX_AUTO_RETRIES) {
+          reconnectStream(v.currentTime, "Reconnecting stream…");
+        }
+      }
+    }, STALL_CHECK_MS);
+    return () => clearInterval(iv);
+  }, [error, ended, reconnectStream]);
 
   /* ---------- Web Audio API Volume + Boost (100%–300%) ---------- */
   const applyGain = useCallback((nextGain: number, videoEl?: HTMLVideoElement | null) => {
@@ -556,6 +628,8 @@ export function Player({
       });
     }
     retryPositionRef.current = Math.max(0, position);
+    autoRetriesRef.current = 0;
+    stallSinceRef.current = null;
     setError(null);
     setEnded(false);
     setBuffering(true);
@@ -592,8 +666,9 @@ export function Player({
     poke();
     if (!sources) {
       try {
-        const res = await fetch(
-          `/api/sources?movieId=${movieId}&title=${encodeURIComponent(title)}`
+        const res = await apiFetch(
+          `/api/sources?movieId=${movieId}&title=${encodeURIComponent(title)}`,
+          { cache: "no-store" }
         );
         const data = (await res.json()) as { sources?: MediaSource[]; note?: string };
         setSources(data.sources ?? []);
@@ -617,7 +692,7 @@ export function Player({
     if (s.kind === "bot-result") {
       setSelectingSource(true);
       try {
-        const res = await fetch("/api/telegram/select", {
+        const res = await apiFetch("/api/telegram/select", {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ token: s.token }),
@@ -672,9 +747,11 @@ export function Player({
         onTimeUpdate={(e) => {
           const t = e.currentTarget.currentTime;
           setCurrent(t);
+          markProgress();
           if (t > 3) autoRetriesRef.current = 0;
         }}
         onProgress={(e) => {
+          markProgress();
           const v = e.currentTarget;
           if (v.buffered && v.buffered.length > 0) {
             try {
@@ -699,8 +776,14 @@ export function Player({
         }}
         onDurationChange={(e) => setDuration(e.currentTarget.duration)}
         onWaiting={() => setBuffering(true)}
-        onPlaying={() => setBuffering(false)}
-        onCanPlay={() => setBuffering(false)}
+        onPlaying={() => {
+          setBuffering(false);
+          markProgress();
+        }}
+        onCanPlay={() => {
+          setBuffering(false);
+          markProgress();
+        }}
         onEnded={(e) => {
           const v = e.currentTarget;
           const remaining = v.duration - v.currentTime;
@@ -724,13 +807,8 @@ export function Player({
                 updatedAt: Date.now(),
               });
             }
-            if (autoRetriesRef.current < 2 && v.currentTime > 2) {
-              autoRetriesRef.current += 1;
-              retryPositionRef.current = v.currentTime;
-              setError(null);
-              setBuffering(true);
-              setPlaybackAttempt((attempt) => attempt + 1);
-              showOsd("Reconnecting stream…");
+            if (autoRetriesRef.current < MAX_AUTO_RETRIES && v.currentTime > 2) {
+              reconnectStream(v.currentTime, "Reconnecting stream…");
               return;
             }
             setError("The stream stopped before the full video arrived. Your position is saved. Retry playback or choose another source.");
@@ -754,6 +832,15 @@ export function Player({
               duration: v.duration,
               updatedAt: Date.now(),
             });
+          }
+          // MediaError codes: 0 unknown, 1 aborted, 2 network, 3 decode,
+          // 4 src-not-supported. Only transient classes can be fixed by a
+          // reconnect; decode/codec errors surface the overlay immediately.
+          const code = v.error?.code ?? 0;
+          const transient = code === 0 || code === 1 || code === 2;
+          if (transient && autoRetriesRef.current < MAX_AUTO_RETRIES) {
+            reconnectStream(v.currentTime, "Reconnecting stream…");
+            return;
           }
           setError(
             "Playback was interrupted or the TV could not decode this file. Your position is saved; retry the stream or choose another source."
