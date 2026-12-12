@@ -116,7 +116,12 @@ export default function SettingsPage() {
   }, []);
 
   useEffect(() => {
-    void loadSettings();
+    // Deferred like the local-keys effect below: the compiler forbids a
+    // synchronous setState path straight out of an effect body.
+    const t = setTimeout(() => {
+      void loadSettings();
+    }, 0);
+    return () => clearTimeout(t);
   }, [loadSettings]);
 
   /* Per-user API keys live on this device (localStorage + cookie mirror). */

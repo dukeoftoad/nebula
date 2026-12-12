@@ -256,6 +256,9 @@ export function Player({
     const v = videoEl ?? videoRef.current;
     const clamped = Math.max(0, Math.min(3, nextGain));
     if (v) {
+      // Imperative DOM: v is a media element from a ref or an event target, never
+      // render state — the compiler just cannot prove that for the merged param.
+      // eslint-disable-next-line react-hooks/immutability
       v.muted = clamped === 0;
       v.volume = clamped <= 1 ? clamped : 1;
     }
